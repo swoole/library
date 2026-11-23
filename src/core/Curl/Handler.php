@@ -22,6 +22,9 @@ use Swoole\Timer;
 
 final class Handler implements \Stringable
 {
+    // libcurl error 65 is not exposed as a PHP constant on every supported version.
+    private const ERROR_SEND_FAIL_REWIND = 65;
+
     private const DEFAULT_INFO = [
         'url'                     => '',
         'content_type'            => null,
@@ -342,7 +345,7 @@ final class Handler implements \Stringable
      *
      * @param float|null $connectTimeout the time to connect to the address, when it differs from the one set
      */
-    private function useNextAddress(Client $client, ?float $connectTimeout = null): Client
+    private function useNextAddress(Client $client, ?float $connectTimeout = null, ?int $bodyLength = null): Client
     {
         $this->urlInfo['host'] = $address = (string) array_shift($this->resolveNext);
 
@@ -363,7 +366,7 @@ final class Handler implements \Stringable
             $next->setCookies($client->cookies);
         }
         if ($client->requestBody !== null) {
-            $next->setData($client->requestBody);
+            $next->setData($client->requestBody, $bodyLength);
         }
         foreach ($client->uploadFiles ?? [] as $file) {
             $next->addFile($file['path'], $file['name'], $file['type'], $file['filename'], $file['offset'], $file['size']);
@@ -990,6 +993,9 @@ final class Handler implements \Stringable
         $transferFailed   = false;
         $method           = $this->nobody ? 'HEAD' : ($this->method ?: 'GET');
         $infileData       = null;
+        $infileStream     = null;
+        $infileOffset     = null;
+        $infileLength     = null;
         while (true) {
             $client       = $this->client;
             $proxyOptions = [];
@@ -1068,22 +1074,47 @@ final class Handler implements \Stringable
             if ($sendBody && ($this->infile || $infileData !== null)) {
                 // Infile
                 // Notice: we make its priority higher than postData but raw cURL will send both of them
-                if ($infileData === null) {
-                    $infileData = '';
-                    while (true) {
-                        $nLength = $this->infileSize < 0 ? 8192 : min(8192, $this->infileSize - strlen($infileData));
-                        if ($nLength === 0 || feof($this->infile)) {
-                            break;
+                if ($infileData === null && $infileStream === null && $this->infileSize >= 0) {
+                    $metadata = stream_get_meta_data($this->infile);
+                    if ($metadata['seekable'] && in_array($metadata['stream_type'], ['STDIO', 'TEMP', 'MEMORY'], true)) {
+                        $offset = ftell($this->infile);
+                        $stat = fstat($this->infile);
+                        if ($offset !== false && $stat !== false && $stat['size'] - $offset >= $this->infileSize) {
+                            $infileStream = $this->infile;
+                            $infileOffset = $offset;
+                            $infileLength = $this->infileSize;
                         }
-                        $data = fread($this->infile, $nLength);
-                        if ($data === false) {
-                            $this->setError(CURLE_READ_ERROR);
-                            return false;
-                        }
-                        $infileData .= $data;
                     }
                 }
-                $client->setData($infileData);
+                if ($infileStream !== null) {
+                    if (ftell($infileStream) !== $infileOffset && fseek($infileStream, $infileOffset) !== 0) {
+                        $this->setError(self::ERROR_SEND_FAIL_REWIND, 'Failed to rewind the upload stream');
+                        return false;
+                    }
+                    $stat = fstat($infileStream);
+                    if ($stat === false || $stat['size'] - $infileOffset < $infileLength) {
+                        $this->setError(CURLE_READ_ERROR, 'Upload stream is shorter than its configured length');
+                        return false;
+                    }
+                    $client->setData($infileStream, $infileLength);
+                } else {
+                    if ($infileData === null) {
+                        $infileData = '';
+                        while (true) {
+                            $nLength = $this->infileSize < 0 ? 8192 : min(8192, $this->infileSize - strlen($infileData));
+                            if ($nLength === 0 || feof($this->infile)) {
+                                break;
+                            }
+                            $data = fread($this->infile, $nLength);
+                            if ($data === false) {
+                                $this->setError(CURLE_READ_ERROR);
+                                return false;
+                            }
+                            $infileData .= $data;
+                        }
+                    }
+                    $client->setData($infileData);
+                }
             } elseif ($sendBody && $this->postData !== null) {
                 // POST data
                 $postData = $this->postData;
@@ -1142,7 +1173,7 @@ final class Handler implements \Stringable
                     }
                     $nextConnectTimeout = $left / count($this->resolveNext);
                 }
-                $client = $this->useNextAddress($client, $nextConnectTimeout);
+                $client = $this->useNextAddress($client, $nextConnectTimeout, $infileStream !== null ? $infileLength : null);
                 if ($this->prereqFunction && !$this->invokePrereqFunction(null, null, $deadline)) {
                     $this->info['total_time'] = microtime(true) - $timeBegin;
                     return false;
@@ -1153,7 +1184,7 @@ final class Handler implements \Stringable
                 // No address could be connected to in time. The next call on the handle starts again from the first
                 // one, as with libcurl, and not from the address that failed last.
                 $this->resolveNext = $this->resolveAll;
-                $this->useNextAddress($client);
+                $this->useNextAddress($client, null, $infileStream !== null ? $infileLength : null);
             }
             $this->updateResponseInfo($client, $timeBegin);
             if (!$executeResult) {
@@ -1174,6 +1205,9 @@ final class Handler implements \Stringable
                 } elseif (in_array($errCode, [SWOOLE_ERROR_SSL_HANDSHAKE_FAILED, SWOOLE_ERROR_SSL_BAD_PROTOCOL,
                     SWOOLE_ERROR_SSL_CREATE_CONTEXT_FAILED, SWOOLE_ERROR_SSL_CREATE_SESSION_FAILED], true)) {
                     $this->setError(CURLE_SSL_CONNECT_ERROR, $client->errMsg);
+                } elseif ($infileStream !== null && $client->statusCode === SWOOLE_HTTP_CLIENT_ESTATUS_SEND_FAILED
+                    && in_array($errCode, [SOCKET_EIO, SOCKET_EBADF], true)) {
+                    $this->setError(CURLE_READ_ERROR, $client->errMsg);
                 } elseif ($client->statusCode === SWOOLE_HTTP_CLIENT_ESTATUS_CONNECT_FAILED) {
                     $this->setError(CURLE_COULDNT_CONNECT, $client->errMsg);
                 } else {
