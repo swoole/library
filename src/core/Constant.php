@@ -321,8 +321,6 @@ class Constant
 
     public const OPTION_DEFER = 'defer';
 
-    public const OPTION_LOWERCASE_HEADER = 'lowercase_header';
-
     public const OPTION_KEEP_ALIVE = 'keep_alive';
 
     public const OPTION_WEBSOCKET_MASK = 'websocket_mask';
