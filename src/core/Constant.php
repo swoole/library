@@ -335,6 +335,8 @@ class Constant
 
     public const OPTION_HTTP_PARSE_COOKIE = 'http_parse_cookie';
 
+    public const OPTION_HTTP2_CANCEL_ON_STREAM_RESET = 'http2_cancel_on_stream_reset';
+
     public const OPTION_HTTP_PARSE_POST = 'http_parse_post';
 
     public const OPTION_HTTP_PARSE_FILES = 'http_parse_files';
