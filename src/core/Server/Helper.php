@@ -46,6 +46,7 @@ class Helper
         Constant::OPTION_HTTP2_MAX_FRAME_SIZE         => true,
         Constant::OPTION_HTTP2_MAX_HEADER_LIST_SIZE   => true,
         Constant::OPTION_HTTP2_MAX_HEADERS            => true,
+        Constant::OPTION_HTTP2_CANCEL_ON_STREAM_RESET => true,
     ];
 
     public const SERVER_OPTIONS = [
