@@ -1078,7 +1078,7 @@ final class Handler implements \Stringable
                     $metadata = stream_get_meta_data($this->infile);
                     if ($metadata['seekable'] && in_array($metadata['stream_type'], ['STDIO', 'TEMP', 'MEMORY'], true)) {
                         $offset = ftell($this->infile);
-                        $stat = fstat($this->infile);
+                        $stat   = fstat($this->infile);
                         if ($offset !== false && $stat !== false && $stat['size'] - $offset >= $this->infileSize) {
                             $infileStream = $this->infile;
                             $infileOffset = $offset;

@@ -8,6 +8,7 @@ parameters:
   # repository (removed by Composer's post-install-cmd), and scanning it would redeclare the library classes.
   scanDirectories:
     - vendor/swoole/ide-helper/src/swoole
-  # Current Socket methods missing from the ide-helper release; retain checking of their argument/return types.
+  # Current extension APIs not yet covered by ide-helper; retain argument and return type checking.
   stubFiles:
     - stubs/Socket.stub
+    - stubs/HttpClient.stub

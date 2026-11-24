@@ -595,7 +595,63 @@ class HttpProxyTest extends TestCase
         });
     }
 
-    public function testAnInformationalResponseIsNotPooled(): void
+    public function testInformationalResponsesAreConsumedBeforeConnectionReuse(): void
+    {
+        foreach ([false, true] as $fragmented) {
+            self::coRun(function () use ($fragmented): void {
+                $connections = 0;
+                $requests    = 0;
+                $backend     = new CoroutineServer('127.0.0.1', 0);
+                $backend->handle(static function (CoroutineConnection $socket) use (&$connections, &$requests, $fragmented): void {
+                    $connections++;
+                    foreach (['alice-private', 'bob-public'] as $body) {
+                        $request = '';
+                        while (!str_contains($request, "\r\n\r\n")) {
+                            $chunk = $socket->recv(1);
+                            if (!is_string($chunk) || $chunk === '') {
+                                return;
+                            }
+                            $request .= $chunk;
+                        }
+                        $requests++;
+                        $hints = $requests === 1
+                            ? "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
+                            : '';
+                        $final = "HTTP/1.1 200 OK\r\nContent-Length: " . strlen($body) . "\r\n\r\n" . $body;
+                        if ($fragmented && $hints !== '') {
+                            $socket->send($hints);
+                            self::pause(0.02);
+                            $socket->send($final);
+                        } else {
+                            $socket->send($hints . $final);
+                        }
+                    }
+                });
+                $front = new Server('127.0.0.1', 0);
+                (new HttpProxy('127.0.0.1', $backend->port, false, 2.0, maxConnections: 1))->attach($front);
+                go(static fn () => $backend->start());
+                go(static fn () => $front->start());
+                try {
+                    foreach (['alice' => 'alice-private', 'bob' => 'bob-public'] as $user => $body) {
+                        $client = new Client('127.0.0.1', $front->port);
+                        $client->set(['timeout' => 2]);
+                        $this->assertTrue($client->get('/' . $user));
+                        $this->assertSame(200, $client->statusCode);
+                        $this->assertSame($body, $client->body);
+                        $client->close();
+                    }
+                    // Reuse is safe only after Alice's final response has been consumed completely.
+                    $this->assertSame(1, $connections);
+                    $this->assertSame(2, $requests);
+                } finally {
+                    $front->shutdown();
+                    $backend->shutdown();
+                }
+            });
+        }
+    }
+
+    public function testAnUpgradeResponseIsNotPooled(): void
     {
         self::coRun(function (): void {
             $connections = 0;
@@ -611,7 +667,7 @@ class HttpProxyTest extends TestCase
                     $request .= $chunk;
                 }
                 if ($connections === 1) {
-                    $socket->send("HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n");
+                    $socket->send("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: example\r\n\r\n");
                     self::pause(0.02);
                     $socket->send("HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\nalice-private");
 

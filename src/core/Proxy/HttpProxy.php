@@ -135,8 +135,8 @@ final class HttpProxy
                 $client->close();
                 $ok = $client->execute($target);
             }
-            // A 1xx response is informational: execute() returns before the final response is
-            // consumed, so the connection cannot be pooled. Answer 502 instead.
+            // execute() consumes informational responses before returning the final response.
+            // Reject exposed 1xx statuses (including unsupported upgrades) rather than pooling them.
             if (!$ok || $client->statusCode < 200 || $client->statusCode > 599) {
                 $this->badGateway($response);
 
