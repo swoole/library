@@ -70,6 +70,25 @@ class StandardHookTest extends TestCase
                 self::assertSame(['authority'], $authority);
                 self::assertSame(['additional'], $additional);
                 self::assertSame(['swoole_real_dns_get_record', ['example.invalid', 16, null, null, true]], $calls[4]);
+                foreach ([2, 3, 4] as $argumentCount) {
+                    $authority = $additional = static fn () => null;
+                    $result    = match ($argumentCount) {
+                        2 => swoole_dns_get_record('example.invalid', DNS_A),
+                        3 => swoole_dns_get_record('example.invalid', DNS_A, $authority),
+                        4 => swoole_dns_get_record('example.invalid', DNS_A, $authority, $additional),
+                    };
+                    self::assertSame([['type' => 16, 'data' => 'raw']], $result);
+                    self::assertSame(
+                        ['swoole_real_dns_get_record', ['example.invalid', DNS_A, ...array_fill(0, $argumentCount - 2, null)]],
+                        $calls[array_key_last($calls)]
+                    );
+                    if ($argumentCount >= 3) {
+                        self::assertSame(['authority'], $authority);
+                    }
+                    if ($argumentCount >= 4) {
+                        self::assertSame(['additional'], $additional);
+                    }
+                }
             } finally {
                 \SwooleLibrary::$remote_object_server_initiated   = $initiated;
                 \SwooleLibrary::$remote_object_server_socket_file = $socket;
@@ -77,6 +96,33 @@ class StandardHookTest extends TestCase
                 @unlink($path);
             }
         });
+    }
+
+    public function testNativeDnsCallPreservesOptionalArguments(): void
+    {
+        $flags      = Runtime::getHookFlags();
+        $ignoreArgs = ini_set('zend.exception_ignore_args', '0');
+        Runtime::setHookFlags(0);
+        try {
+            foreach ([2, 3, 4, 5] as $argumentCount) {
+                // Invalid record types fail before DNS I/O while retaining the native call's arguments.
+                $arguments = ['example.invalid', -1, ...array_fill(0, min(2, $argumentCount - 2), null)];
+                if ($argumentCount === 5) {
+                    $arguments[] = false;
+                }
+                try {
+                    swoole_real_dns_get_record(...$arguments);
+                    self::fail('An invalid DNS record type must fail');
+                } catch (\ValueError $e) {
+                    self::assertStringContainsString('DNS_', $e->getMessage());
+                    self::assertSame('dns_get_record', $e->getTrace()[0]['function']);
+                    self::assertCount($argumentCount, $e->getTrace()[0]['args']);
+                }
+            }
+        } finally {
+            Runtime::setHookFlags($flags);
+            ini_set('zend.exception_ignore_args', $ignoreArgs);
+        }
     }
 
     public function testRawDnsTypeValidationReachesNativeResolver(): void

@@ -67,7 +67,13 @@ function swoole_dns_get_mx(string $hostname, mixed &$hosts, mixed &$weights = nu
 
 function swoole_real_dns_get_record(string $hostname, int $type, mixed $authoritative_name_servers = null, mixed $additional_records = null, bool $raw = false): array
 {
-    $result = dns_get_record($hostname, $type, $authoritative_name_servers, $additional_records, $raw);
+    // Requesting additional records makes PHP issue an extra ANY query, so preserve the caller's arity.
+    $result = match (func_num_args()) {
+        2       => dns_get_record($hostname, $type),
+        3       => dns_get_record($hostname, $type, $authoritative_name_servers),
+        4       => dns_get_record($hostname, $type, $authoritative_name_servers, $additional_records),
+        default => dns_get_record($hostname, $type, $authoritative_name_servers, $additional_records, $raw),
+    };
     return ['result' => $result, 'authoritative_name_servers' => $authoritative_name_servers, 'additional_records' => $additional_records];
 }
 
@@ -83,7 +89,17 @@ function swoole_dns_get_record(string $hostname,
 {
     $client = swoole_get_default_remote_object_client();
     // These are output parameters; their old values need not be serializable or of any particular type.
-    $result = $client->call('swoole_real_dns_get_record', $hostname, $type, null, null, $raw);
+    $arguments = [$hostname, $type];
+    if (func_num_args() >= 3) {
+        $arguments[] = null;
+    }
+    if (func_num_args() >= 4) {
+        $arguments[] = null;
+    }
+    if (func_num_args() >= 5) {
+        $arguments[] = $raw;
+    }
+    $result = $client->call('swoole_real_dns_get_record', ...$arguments);
     if (func_num_args() >= 3) {
         $authoritative_name_servers = $result['authoritative_name_servers'];
     }
