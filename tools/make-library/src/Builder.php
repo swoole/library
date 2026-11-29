@@ -217,7 +217,7 @@ class Builder
             $code = implode("\n" . space(4), explode("\n", $code));
             $filename = "{$this->srcPath}/{$file}";
             $source_str .= "static const char* {$this->symbolPrefix}_library_source_{$name} =\n" . space(4) . "\"{$code}\\n\";\n\n";
-            $eval_str .= space(4) . "_eval({$this->symbolPrefix}_library_source_{$name}, \"{$filename}\");\n";
+            $eval_str .= space(8) . "_eval({$this->symbolPrefix}_library_source_{$name}, \"{$filename}\");\n";
         }
         $source_str = rtrim($source_str);
         $eval_str = rtrim($eval_str);
@@ -268,6 +268,10 @@ typedef zend_string zend_source_string_t;
 #define ZEND_STR_CONST const
 #endif
 
+#ifdef SW_THREAD
+#include <mutex>
+static std::mutex swoole_library_mutex;
+#endif
 
 static zend_op_array *(*old_compile_string)(zend_source_string_t *source_string, ZEND_STR_CONST char *filename ZEND_COMPILE_POSITION_DC);
 
@@ -277,20 +281,15 @@ static inline zend_op_array *_compile_string(zend_source_string_t *source_string
         return NULL;
     }
     zend_op_array *opa = old_compile_string(source_string, filename ZEND_COMPILE_POSITION_RELAY_C);
+    if (UNEXPECTED(!opa)) {
+        return NULL;
+    }
     opa->type = ZEND_USER_FUNCTION;
     return opa;
 }
 
 static inline zend_bool _eval(const char *code, const char *filename) {
-    if (!old_compile_string) {
-        old_compile_string = zend_compile_string;
-    }
-    // overwrite
-    zend_compile_string = _compile_string;
-    int ret = (zend_eval_stringl((char *) code, strlen(code), NULL, (char *) filename) == SUCCESS);
-    // recover
-    zend_compile_string = old_compile_string;
-    return ret;
+    return (zend_eval_stringl((char *) code, strlen(code), NULL, (char *) filename) == SUCCESS);
 }
 
 #endif
@@ -299,7 +298,31 @@ static inline zend_bool _eval(const char *code, const char *filename) {
 
 void php_{$this->symbolPrefix}_load_library(void)
 {
+#ifdef SW_THREAD
+    std::unique_lock<std::mutex> lock(swoole_library_mutex);
+#endif
+
+    old_compile_string = zend_compile_string;
+    zend_compile_string = _compile_string;
+
+    void (*old_zend_execute_ex)(zend_execute_data * execute_data) = zend_execute_ex;
+    zend_execute_ex = execute_ex;
+
+    zend_try {
 {$eval_str}
+    }
+    zend_catch {
+        zend_compile_string = old_compile_string;
+        zend_execute_ex = old_zend_execute_ex;
+#ifdef SW_THREAD
+        lock.unlock();
+#endif
+        zend_bailout();
+    }
+    zend_end_try();
+
+    zend_compile_string = old_compile_string;
+    zend_execute_ex = old_zend_execute_ex;
 }
 
 CODE;
