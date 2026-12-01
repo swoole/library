@@ -150,9 +150,12 @@ class Client
             $socket->errCode = $errno;
             $socket->errMsg  = swoole_strerror($errno);
         }
+        // close() updates the socket's error properties; preserve the failed I/O operation's error.
+        $message = $socket->errMsg;
+        $code    = $socket->errCode;
         $socket->close();
         $this->socket = null;
-        throw new Exception($socket->errMsg, $socket->errCode);
+        throw new Exception($message, $code);
     }
 
     /**
