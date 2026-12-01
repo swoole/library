@@ -24,6 +24,7 @@ final class Handler implements \Stringable
 {
     // libcurl error 65 is not exposed as a PHP constant on every supported version.
     private const ERROR_SEND_FAIL_REWIND = 65;
+
     private const READFUNC_ABORT = 0x10000000;
 
     private const DEFAULT_INFO = [
@@ -970,12 +971,12 @@ final class Handler implements \Stringable
      */
     private function readCallbackUpload($stream, int $size, ?float $deadline, float $timeBegin): ?int
     {
-        $read = $this->readFunction;
-        $input = $this->infile;
+        $read   = $this->readFunction;
+        $input  = $this->infile;
         $length = 0;
         while ($size < 0 || $length < $size) {
             $limit = $size < 0 ? 8192 : min(8192, $size - $length);
-            $data = $read($this, $input, $limit);
+            $data  = $read($this, $input, $limit);
             if ($deadline !== null && self::remainingTimeout($deadline) <= 0) {
                 $this->setTimeoutError($timeBegin);
                 return null;
@@ -1126,13 +1127,14 @@ final class Handler implements \Stringable
             if ($sendBody && $this->readFunction !== null && ($method === 'PUT' || $this->postData === null)
                 && $callbackUpload === null) {
                 // A seekable temporary stream provides a content length and can be replayed on redirects.
-                $callbackUpload = fopen('php://temp', 'w+b');
-                if ($callbackUpload === false) {
+                $upload = fopen('php://temp', 'w+b');
+                if ($upload === false) {
                     $this->setError(CURLE_READ_ERROR, 'Failed to open a temporary upload stream');
                     return false;
                 }
-                $size = $method === 'PUT' ? $this->infileSize : -1;
-                $infileLength = $this->readCallbackUpload($callbackUpload, $size, $deadline, $timeBegin);
+                $callbackUpload = $upload;
+                $size           = $method === 'PUT' ? $this->infileSize : -1;
+                $infileLength   = $this->readCallbackUpload($callbackUpload, $size, $deadline, $timeBegin);
                 if ($infileLength === null) {
                     return false;
                 }
