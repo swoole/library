@@ -32,7 +32,7 @@ Each Swoole series has a branch of this repository, and a Swoole release embeds 
 | 6.2    | `6.2.x`        | `6.2`                            | Critical bug fixes only, backported when asked.             |
 | 6.1    | `6.1.x`        | `6.1`                            | Maintenance: Swoole releases tag the branch as it is.       |
 
-- All new work, whatever its CHANGELOG category, goes to `master` and the `## 6.3.0 (unreleased)` section of `CHANGELOG.md`. Nothing is ported to `6.2.x` or `6.1.x` unless asked. A change meant for `6.2.x` must stay backward-compatible with 6.2.
+- All new work, whatever its CHANGELOG category, goes to `master` and the `### 6.3.0 (unreleased)` section of `CHANGELOG.md`. Nothing is ported to `6.2.x` or `6.1.x` unless asked. A change meant for `6.2.x` must stay backward-compatible with 6.2.
 - Releases of all three series are published from a checkout of `master`: `CHANGELOG.md` and the `swoole-library-release` skill live there. `6.2.x` carries older copies of `CLAUDE.md` and of the skills, and `6.1.x` carries none, so edit the ones on `master`.
 - The commit a Swoole release embeds, which the skill tags, can be well behind the tip of its branch. `6.3.0-rc2` points to a commit from 2026-10-12, about 60 commits before `master`, so the unreleased section of `CHANGELOG.md` as it is today can describe code the release does not contain.
 
@@ -137,8 +137,9 @@ Every library release has a GitHub release message and a matching section in `CH
 
 `CHANGELOG.md` is one file on `master` for all series, laid out like this:
 
-- Changes that are merged but not yet part of any release are recorded in a pending section headed `## X.Y.Z (unreleased)` for the series in development (today `## 6.3.0 (unreleased)`), kept at the very top of the file. The other series have no pending section: nothing new is developed for them here.
-- Each release of any series has a section headed `## X.Y.Z (YYYY-MM-DD)` (version without the `v` prefix; a pre-release keeps its suffix, e.g. `## 6.3.0-rc2 (YYYY-MM-DD)`) that opens with the `Built-in PHP library included in [Swoole vX.Y.Z](...)` line. These sections follow the pending one, the latest publication date first, with the series interleaved (`6.2.6`, `6.1.13`, `6.2.5`, `6.1.12`, ...).
+- Releases are grouped by series: each series has a `## X.Y` heading, the newest series first (`## 6.3`, `## 6.2`, `## 6.1`, ...). Within a series, each version has a `### X.Y.Z (...)` section, the highest version first, and a final release above its pre-releases.
+- Changes that are merged but not yet part of any release are recorded in a pending section headed `### X.Y.Z (unreleased)` for the series in development (today `### 6.3.0 (unreleased)`), kept first in its series. The other series have no pending section: nothing new is developed for them here.
+- Each release has a section headed `### X.Y.Z (YYYY-MM-DD)` (version without the `v` prefix; a pre-release keeps its suffix, e.g. `### 6.3.0-rc2 (YYYY-MM-DD)`) that opens with the `Built-in PHP library included in [Swoole vX.Y.Z](...)` line. A new release goes at the top of its series, below the pending section if there is one; the publication dates of other series do not matter. The first release of a new series adds its `## X.Y` heading above the others.
 - A release with no library changes replaces the grouped entries with a `This release is the same as Swoole Library [vA.B.C](...)` line, where `vA.B.C` is the release it is compared with (see the `swoole-library-release` skill).
 - Publishing a release of another series never touches the pending section. Publishing a pre-release leaves it as it is and adds a dated section of its own. Publishing the final release of the pending version folds the shipped items into the new dated section.
 - The text of a release has to describe what its tag contains. When the tag is older than the pending section, use the pending section as it stood at the tag (`git show vX.Y.Z:CHANGELOG.md`), not as it is today. A curated section is final text: copy it as it is, and mention a conflict with these rules in the report instead of editing it.

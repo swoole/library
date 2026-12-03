@@ -1,4 +1,6 @@
-## 6.3.0 (unreleased)
+## 6.3
+
+### 6.3.0 (unreleased)
 
 This release includes all the changes of Swoole Library 6.2.4 (see below), plus:
 
@@ -115,13 +117,7 @@ Fixed:
 * `\Swoole\Kafka` retries a produce while the partition leader is still being elected, including a topic that was just created. With automatic topic creation off, a missing topic is reported instead of being requested again without end.
 * `\Swoole\Kafka` keeps a numeric topic name as a string when assigning partitions. A missing `groupInstanceId` is left unset, and a static member reuses its member id when it rejoins. A produce or fetch whose connection was closed by the broker is sent again on a new connection. An API version the broker rejects is requested again at the next lower version. A fetch uses the configured `maxBytes` for each partition, and a response that contains more than one record batch is read in full, so `minBytes` can gather more than one record. Metadata for a topic replaces the previous copy instead of being kept alongside it.
 
-## 6.1.14 (2026-11-26)
-
-Built-in PHP library included in [Swoole v6.1.14](https://github.com/swoole/swoole-src/releases/tag/v6.1.14).
-
-This release is the same as Swoole Library [v6.1.13](https://github.com/swoole/library/releases/tag/v6.1.13).
-
-## 6.3.0-rc2 (2026-11-18)
+### 6.3.0-rc2 (2026-11-18)
 
 Built-in PHP library included in [Swoole v6.3.0-rc2](https://github.com/swoole/swoole-src/releases/tag/v6.3.0-rc2).
 
@@ -168,31 +164,21 @@ Removed:
 
 * The fallback definition of `CURLOPT_RESOLVE`, which PHP always defines.
 
-## 6.2.6 (2026-11-17)
+## 6.2
+
+### 6.2.6 (2026-11-17)
 
 Built-in PHP library included in [Swoole v6.2.6](https://github.com/swoole/swoole-src/releases/tag/v6.2.6).
 
 This release is the same as Swoole Library [v6.2.5](https://github.com/swoole/library/releases/tag/v6.2.5).
 
-## 6.1.13 (2026-11-17)
-
-Built-in PHP library included in [Swoole v6.1.13](https://github.com/swoole/swoole-src/releases/tag/v6.1.13).
-
-This release is the same as Swoole Library [v6.1.12](https://github.com/swoole/library/releases/tag/v6.1.12).
-
-## 6.2.5 (2026-11-07)
+### 6.2.5 (2026-11-07)
 
 Built-in PHP library included in [Swoole v6.2.5](https://github.com/swoole/swoole-src/releases/tag/v6.2.5).
 
 This release is the same as Swoole Library [v6.2.4](https://github.com/swoole/library/releases/tag/v6.2.4).
 
-## 6.1.12 (2026-11-07)
-
-Built-in PHP library included in [Swoole v6.1.12](https://github.com/swoole/swoole-src/releases/tag/v6.1.12).
-
-This release is the same as Swoole Library [v6.1.11](https://github.com/swoole/library/releases/tag/v6.1.11).
-
-## 6.2.4 (2026-10-25)
+### 6.2.4 (2026-10-25)
 
 Built-in PHP library included in [Swoole v6.2.4](https://github.com/swoole/swoole-src/releases/tag/v6.2.4).
 
@@ -255,25 +241,13 @@ Fixed:
 * The default remote object server did not start in a directory whose path has a space or a quote in it.
 * `isset()`, `empty()` and `??` on a property of a `\Swoole\RemoteObject` treated the property as unset without asking the server, and `unset()` did not reach the server.
 
-## 6.1.11 (2026-10-25)
-
-Built-in PHP library included in [Swoole v6.1.11](https://github.com/swoole/swoole-src/releases/tag/v6.1.11).
-
-This release is the same as Swoole Library [v6.1.10](https://github.com/swoole/library/releases/tag/v6.1.10).
-
-## 6.2.3 (2026-09-22)
+### 6.2.3 (2026-09-22)
 
 Built-in PHP library included in [Swoole v6.2.3](https://github.com/swoole/swoole-src/releases/tag/v6.2.3).
 
 This release is the same as Swoole Library [v6.2.2](https://github.com/swoole/library/releases/tag/v6.2.2).
 
-## 6.1.10 (2026-09-15)
-
-Built-in PHP library included in [Swoole v6.1.10](https://github.com/swoole/swoole-src/releases/tag/v6.1.10).
-
-This release is the same as Swoole Library [v6.1.9](https://github.com/swoole/library/releases/tag/v6.1.9).
-
-## 6.2.2 (2026-07-08)
+### 6.2.2 (2026-07-08)
 
 Built-in PHP library included in [Swoole v6.2.2](https://github.com/swoole/swoole-src/releases/tag/v6.2.2).
 
@@ -286,7 +260,7 @@ Fixed:
 
 * PR swoole/library#189: Fix a PHP 8.5 deprecation notice about null array keys in method `\Swoole\ArrayObject::valid()`.
 
-## 6.2.1 (2026-05-15)
+### 6.2.1 (2026-05-15)
 
 Built-in PHP library included in [Swoole v6.2.1](https://github.com/swoole/swoole-src/releases/tag/v6.2.1).
 
@@ -299,7 +273,7 @@ Fixed:
 
 * Fix the startup logic of the default remote object server to use `\Swoole\Coroutine\System::waitpid()` instead of `proc_close()`, avoiding blocking behavior outside of a coroutine environment.
 
-## 6.2.0 (2026-04-07)
+### 6.2.0 (2026-04-07)
 
 Built-in PHP library included in [Swoole v6.2.0](https://github.com/swoole/swoole-src/releases/tag/v6.2.0).
 
@@ -318,55 +292,87 @@ Removed:
 
 * Dropped support for PHP 8.0 and 8.1.
 
-## 6.1.9 (2026-07-07)
+## 6.1
+
+### 6.1.14 (2026-11-26)
+
+Built-in PHP library included in [Swoole v6.1.14](https://github.com/swoole/swoole-src/releases/tag/v6.1.14).
+
+This release is the same as Swoole Library [v6.1.13](https://github.com/swoole/library/releases/tag/v6.1.13).
+
+### 6.1.13 (2026-11-17)
+
+Built-in PHP library included in [Swoole v6.1.13](https://github.com/swoole/swoole-src/releases/tag/v6.1.13).
+
+This release is the same as Swoole Library [v6.1.12](https://github.com/swoole/library/releases/tag/v6.1.12).
+
+### 6.1.12 (2026-11-07)
+
+Built-in PHP library included in [Swoole v6.1.12](https://github.com/swoole/swoole-src/releases/tag/v6.1.12).
+
+This release is the same as Swoole Library [v6.1.11](https://github.com/swoole/library/releases/tag/v6.1.11).
+
+### 6.1.11 (2026-10-25)
+
+Built-in PHP library included in [Swoole v6.1.11](https://github.com/swoole/swoole-src/releases/tag/v6.1.11).
+
+This release is the same as Swoole Library [v6.1.10](https://github.com/swoole/library/releases/tag/v6.1.10).
+
+### 6.1.10 (2026-09-15)
+
+Built-in PHP library included in [Swoole v6.1.10](https://github.com/swoole/swoole-src/releases/tag/v6.1.10).
+
+This release is the same as Swoole Library [v6.1.9](https://github.com/swoole/library/releases/tag/v6.1.9).
+
+### 6.1.9 (2026-07-07)
 
 Built-in PHP library included in [Swoole v6.1.9](https://github.com/swoole/swoole-src/releases/tag/v6.1.9).
 
 This release is the same as Swoole Library [v6.1.8](https://github.com/swoole/library/releases/tag/v6.1.8).
 
-## 6.1.8 (2026-04-28)
+### 6.1.8 (2026-04-28)
 
 Built-in PHP library included in [Swoole v6.1.8](https://github.com/swoole/swoole-src/releases/tag/v6.1.8).
 
 This release is the same as Swoole Library [v6.1.7](https://github.com/swoole/library/releases/tag/v6.1.7).
 
-## 6.1.7 (2026-02-25)
+### 6.1.7 (2026-02-25)
 
 Built-in PHP library included in [Swoole v6.1.7](https://github.com/swoole/swoole-src/releases/tag/v6.1.7).
 
 This release is the same as Swoole Library [v6.1.6](https://github.com/swoole/library/releases/tag/v6.1.6).
 
-## 6.1.6 (2025-12-28)
+### 6.1.6 (2025-12-28)
 
 Built-in PHP library included in [Swoole v6.1.6](https://github.com/swoole/swoole-src/releases/tag/v6.1.6).
 
 This release is the same as Swoole Library [v6.1.5](https://github.com/swoole/library/releases/tag/v6.1.5).
 
-## 6.1.5 (2025-12-21)
+### 6.1.5 (2025-12-21)
 
 Built-in PHP library included in [Swoole v6.1.5](https://github.com/swoole/swoole-src/releases/tag/v6.1.5).
 
 This release is the same as Swoole Library [v6.1.4](https://github.com/swoole/library/releases/tag/v6.1.4).
 
-## 6.1.4 (2025-12-06)
+### 6.1.4 (2025-12-06)
 
 Built-in PHP library included in [Swoole v6.1.4](https://github.com/swoole/swoole-src/releases/tag/v6.1.4).
 
 This release is the same as Swoole Library [v6.1.3](https://github.com/swoole/library/releases/tag/v6.1.3).
 
-## 6.1.3 (2025-11-26)
+### 6.1.3 (2025-11-26)
 
 Built-in PHP library included in [Swoole v6.1.3](https://github.com/swoole/swoole-src/releases/tag/v6.1.3).
 
 This release is the same as Swoole Library [v6.1.2](https://github.com/swoole/library/releases/tag/v6.1.2).
 
-## 6.1.2 (2025-11-11)
+### 6.1.2 (2025-11-11)
 
 Built-in PHP library included in [Swoole v6.1.2](https://github.com/swoole/swoole-src/releases/tag/v6.1.2).
 
 This release is the same as Swoole Library [v6.1.1](https://github.com/swoole/library/releases/tag/v6.1.1).
 
-## 6.1.1 (2025-10-30)
+### 6.1.1 (2025-10-30)
 
 Built-in PHP library included in [Swoole v6.1.1](https://github.com/swoole/swoole-src/releases/tag/v6.1.1).
 
@@ -374,7 +380,7 @@ Changed:
 
 * Prettified the output of function `\Swoole\Coroutine\deadlock_check()`: the deadlock report now uses consistently indented and width-aligned separators, per-coroutine backtrace sections, and a closing separator line, making the fatal deadlock message easier to read (see [swoole/swoole-src#5278](https://github.com/swoole/swoole-src/issues/5278)).
 
-## 6.1.0 (2025-10-24)
+### 6.1.0 (2025-10-24)
 
 Built-in PHP library included in [Swoole v6.1.0](https://github.com/swoole/swoole-src/releases/tag/v6.1.0).
 
@@ -392,13 +398,15 @@ Fixed:
 * The curl handler now handles duplicate HTTP response headers correctly, passing every occurrence to the header callback instead of only the last one.
 * Fix the docblock of method `\Swoole\Database\RedisPool::get()` to include its `$timeout` parameter, improving IDE and static analysis support.
 
-## 6.0.2 (2025-03-21)
+## 6.0
+
+### 6.0.2 (2025-03-21)
 
 Built-in PHP library included in [Swoole v6.0.2](https://github.com/swoole/swoole-src/releases/tag/v6.0.2).
 
 This release is the same as Swoole Library [v6.0.1](https://github.com/swoole/library/releases/tag/v6.0.1).
 
-## 6.0.1 (2025-02-14)
+### 6.0.1 (2025-02-14)
 
 Built-in PHP library included in [Swoole v6.0.1](https://github.com/swoole/swoole-src/releases/tag/v6.0.1).
 
@@ -406,7 +414,7 @@ Added:
 
 * Added io_uring constants ([commit](https://github.com/swoole/library/commit/67e2322ddf9d12dd5d18f9b1c006d3390963c413)).
 
-## 6.0.0 (2024-12-16)
+### 6.0.0 (2024-12-16)
 
 Built-in PHP library included in [Swoole v6.0.0](https://github.com/swoole/swoole-src/releases/tag/v6.0.0).
 
@@ -428,7 +436,9 @@ Changed:
 
 * Added Swoole server option `init_arguments` and `bootstrap` ([commit](https://github.com/swoole/library/commit/fa7b522bcdd905d18e08b545edb54d142c766064)).
 
-## 5.1.3 (2024-06-06)
+## 5.1
+
+### 5.1.3 (2024-06-06)
 
 Built-in PHP library included in [Swoole v5.1.3](https://github.com/swoole/swoole-src/releases/tag/v5.1.3).
 
@@ -451,7 +461,7 @@ Changed:
 * Refactor: Method `\Swoole\ArrayObject::serialize()` returns string instead of stringable object. ([commit](https://github.com/swoole/library/commit/7a08418b2470284418b49268a5469931315a3fdc))
 * FastCGI: Make constructor argument required for records. ([commit](https://github.com/swoole/library/commit/497bb74eaad51f661c91bc936f976b8660ce716c))
 
-## 5.1.2 (2024-01-24)
+### 5.1.2 (2024-01-24)
 
 Built-in PHP library included in [Swoole v5.1.2](https://github.com/swoole/swoole-src/releases/tag/v5.1.2).
 
@@ -474,13 +484,13 @@ Changed:
 * Add option _write_func_ to class _\Swoole\Constant_. ([commit](https://github.com/swoole/library/commit/9504fec3ee5e8583aba99cf524a73b6f1b316d14))
 * Improved type declarations and return types.
 
-## 5.1.1 (2023-11-26)
+### 5.1.1 (2023-11-26)
 
 Built-in PHP library included in [Swoole v5.1.1](https://github.com/swoole/swoole-src/releases/tag/v5.1.1).
 
 This release is the same as Swoole Library [v5.1.0](https://github.com/swoole/library/releases/tag/v5.1.0).
 
-## 5.1.0 (2023-09-28)
+### 5.1.0 (2023-09-28)
 
 Built-in PHP library included in [Swoole v5.1.0](https://github.com/swoole/swoole-src/releases/tag/v5.1.0).
 
@@ -492,6 +502,8 @@ Fixed:
 
 * Issue swoole/library#156: PDO Exceptions thrown from Swoole Library should be the same as those from PHP. (by @NathanFreeman)
 
-## 5.0.3 (2023-04-26)
+## 5.0
+
+### 5.0.3 (2023-04-26)
 
 Built-in PHP library included in [Swoole v5.0.3](https://github.com/swoole/swoole-src/releases/tag/v5.0.3).
