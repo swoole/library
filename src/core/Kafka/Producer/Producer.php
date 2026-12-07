@@ -95,6 +95,9 @@ class Producer
             $key            = $message->getKey();
             $partitionIndex = $message->getPartitionIndex() ?? $this->partitioner->partition($topicName, $value, $key, $topicsMeta);
             $brokerId       = $broker->getBrokerIdByTopic($topicName, $partitionIndex);
+            if ($brokerId === null) {
+                throw new \InvalidArgumentException(sprintf('Topic %s does not have partition %d', $topicName, $partitionIndex));
+            }
             if (isset($topicsMap[$brokerId][$topicName])) {
                 /** @var TopicProduceData $topicData */
                 $topicData  = $topicsMap[$brokerId][$topicName];
