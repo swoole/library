@@ -40,7 +40,7 @@ final class Trailers
         }
 
         // Prefer the dedicated trailers view when the extension provides one.
-        if (property_exists($response, 'trailers')) {
+        if (property_exists($response, 'trailers')) { // @phpstan-ignore function.alreadyNarrowedType
             $trailers = $response->trailers;
             if (is_array($trailers) && $trailers !== []) {
                 return self::normalize($trailers);
