@@ -1,5 +1,15 @@
 ## 6.3
 
+### 6.3.1 (2026-12-07)
+
+Built-in PHP library included in [Swoole v6.3.1](https://github.com/swoole/swoole-src/releases/tag/v6.3.1).
+
+Fixed:
+
+* The coroutine curl handler uses a `CURLOPT_READFUNCTION` callback as the source of an upload. A callback that aborts, ends early, or returns a non-string now ends the transfer with a cURL error.
+* `\Swoole\Coroutine\FastCGI\Client` reports the error of the failed read or write, not the error from closing the socket afterwards.
+* Loading the embedded library no longer replaces a process-global PHP engine hook, which could disturb other running threads on ZTS builds.
+
 ### 6.3.0 (2026-11-25)
 
 Built-in PHP library included in [Swoole v6.3.0](https://github.com/swoole/swoole-src/releases/tag/v6.3.0).
