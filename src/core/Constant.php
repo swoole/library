@@ -343,6 +343,8 @@ class Constant
 
     public const OPTION_HTTP_COMPRESSION_LEVEL = 'http_compression_level';
 
+    public const OPTION_HTTP_COMPRESSION_PREFERRED = 'http_compression_preferred';
+
     public const OPTION_COMPRESSION_LEVEL = 'compression_level';
 
     public const OPTION_HTTP_GZIP_LEVEL = 'http_gzip_level';
