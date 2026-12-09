@@ -95,6 +95,7 @@ class Helper
         Constant::OPTION_HTTP_PARSE_FILES            => true,
         Constant::OPTION_HTTP_COMPRESSION            => true,
         Constant::OPTION_HTTP_COMPRESSION_LEVEL      => true,
+        Constant::OPTION_HTTP_COMPRESSION_PREFERRED  => true,
         Constant::OPTION_COMPRESSION_LEVEL           => true,
         Constant::OPTION_HTTP_GZIP_LEVEL             => true,
         Constant::OPTION_HTTP_COMPRESSION_MIN_LENGTH => true,
