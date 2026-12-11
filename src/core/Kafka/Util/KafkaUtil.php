@@ -79,9 +79,7 @@ class KafkaUtil
                 // The coordinator or the socket may be the one that failed. Open a new connection before the next attempt.
                 $client->close();
                 $client->connect();
-                if ($sleep > 0) {
-                    usleep((int) ($sleep * 1000000));
-                }
+                self::sleep($sleep);
 
                 return self::retry($client, $request, $retry - 1, $sleep, $callbacks);
             }
@@ -103,5 +101,17 @@ class KafkaUtil
     public static function inSwooleCoroutine(): bool
     {
         return Coroutine::getCid() !== -1;
+    }
+
+    public static function sleep(float $seconds): void
+    {
+        if ($seconds <= 0) {
+            return;
+        }
+        if (self::inSwooleCoroutine()) {
+            Coroutine::sleep($seconds);
+        } else {
+            usleep((int) ($seconds * 1000000));
+        }
     }
 }

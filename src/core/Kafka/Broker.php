@@ -68,39 +68,34 @@ class Broker
     public function updateBrokers(): void
     {
         $config = $this->config;
-
-        $url = null;
-        if ($config instanceof ConsumerConfig) {
-            $brokers = $config->getBroker();
-
-            if (\is_array($brokers)) {
-                $url = parse_url($brokers[array_rand($brokers)]);
-            } elseif (\is_string($brokers)) {
-                $url = parse_url(explode(',', $brokers)[0]);
-            }
+        $seeds  = $config instanceof ConsumerConfig ? $config->getBroker() : $config->getBrokers();
+        if ($seeds === null || $seeds === [] || $seeds === '') {
+            $seeds = $config->getBootstrapServers();
         }
-        if (!$url) {
-            $bootstrapServers = $config->getBootstrapServers();
-            $url              = parse_url($bootstrapServers[array_rand($bootstrapServers)]);
+        $seeds = \is_string($seeds) ? explode(',', $seeds) : $seeds;
+        $seeds = array_values(array_filter($seeds, static fn ($seed): bool => \is_string($seed) && trim($seed) !== ''));
+        if ($seeds === []) {
+            throw new \InvalidArgumentException('At least one broker or bootstrapServer is required');
         }
 
-        if (!$url) {
-            throw new \InvalidArgumentException('Invalid bootstrapServer');
-        }
-
+        $url         = self::parseAddress($seeds[array_rand($seeds)]);
         $clientClass = KafkaUtil::getClientClass($config->getClient());
         /** @var ClientInterface $client */
-        $client = new $clientClass($url['host'], $url['port'] ?? 9092, $config, KafkaUtil::getSocketClass($config->getSocket()));
-        $client->connect();
-        $response = $this->updateMetadata([], $client);
-        $client->close();
+        $client = new $clientClass($url['host'], $url['port'], $config, KafkaUtil::getSocketClass($config->getSocket()));
+        try {
+            $client->connect();
+            $response = $this->updateMetadata([], $client);
+        } finally {
+            $client->close();
+        }
 
         $brokers = [];
         foreach ($response->getBrokers() as $broker) {
-            $brokers[$broker->getNodeId()] = $broker->getHost() . ':' . $broker->getPort();
+            $host = $broker->getHost();
+            // Store brackets around IPv6 literals; parseAddress() removes them for Swoole.
+            $brokers[$broker->getNodeId()] = (str_contains($host, ':') ? "[{$host}]" : $host) . ':' . $broker->getPort();
         }
-
-        if (empty($brokers)) {
+        if ($brokers === []) {
             throw new NoAliveBrokerException('No brokers are available');
         }
 
@@ -177,7 +172,7 @@ class Broker
                 return $response;
             }
             $pending = $retryTopics;
-            usleep(100000);
+            KafkaUtil::sleep(0.1);
         }
 
         return $response;
@@ -190,15 +185,16 @@ class Broker
 
     public function getClientByBrokerId(int $brokerId): ClientInterface
     {
+        if (!isset($this->brokers[$brokerId]) && \count($this->brokers) === 1) {
+            // A single manually configured endpoint is the fallback regardless of the broker's
+            // node id. Multiple endpoints require explicit nodeId => address keys.
+            $this->brokers[$brokerId] = array_values($this->brokers)[0];
+        }
         if (!isset($this->brokers[$brokerId])) {
-            throw new \InvalidArgumentException(sprintf('Not found brokerId %s', $brokerId));
+            throw new \InvalidArgumentException(sprintf('Not found brokerId %d; configure nodeId => address or enable broker discovery', $brokerId));
         }
 
-        $url = parse_url($this->brokers[$brokerId]);
-        if (!$url) {
-            throw new \InvalidArgumentException(sprintf('Invalid bootstrapServer %s', $this->brokers[$brokerId]));
-        }
-
+        $url = self::parseAddress($this->brokers[$brokerId]);
         if (isset($this->clients[$brokerId])) {
             $client = $this->clients[$brokerId];
             if (!$client->getSocket()->isConnected()) {
@@ -230,6 +226,9 @@ class Broker
             $this->brokers = $brokers;
         } else {
             throw new \InvalidArgumentException(sprintf('The type of brokers must be string or array, and the current type is %s', \gettype($brokers)));
+        }
+        if ($this->brokers === [] || $this->brokers === ['']) {
+            throw new \InvalidArgumentException('The broker list must not be empty');
         }
 
         return $this;
@@ -265,20 +264,58 @@ class Broker
         return $this->topicsMeta;
     }
 
+    /**
+     * Drop both the readiness marker and the cached response, so the next lookup really refreshes.
+     *
+     * @param string[] $topics
+     */
+    public function invalidateTopics(array $topics): void
+    {
+        if ($topics === []) {
+            return;
+        }
+        $this->metaUpdatedTopics = array_values(array_diff($this->metaUpdatedTopics, $topics));
+        $this->topicsMeta        = array_values(array_filter($this->topicsMeta, static function (MetadataResponseTopic $topicMeta) use ($topics): bool {
+            return !\in_array($topicMeta->getName(), $topics, true);
+        }));
+    }
+
     public function getBrokerIdByTopic(string $topic, int $partition): ?int
     {
-        if (!\in_array($topic, $this->metaUpdatedTopics)) {
-            $this->updateMetadata([$topic]);
-        }
-        foreach ($this->topicsMeta as $topicMeta) {
-            if ($topicMeta->getName() === $topic) {
+        $lastError      = ErrorCode::LEADER_NOT_AVAILABLE;
+        $foundPartition = false;
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            if (!\in_array($topic, $this->metaUpdatedTopics)) {
+                $this->updateMetadata([$topic]);
+            }
+            foreach ($this->topicsMeta as $topicMeta) {
+                if ($topicMeta->getName() !== $topic) {
+                    continue;
+                }
                 foreach ($topicMeta->getPartitions() as $topicPartition) {
-                    if ($topicPartition->getPartitionIndex() === $partition) {
+                    if ($topicPartition->getPartitionIndex() !== $partition) {
+                        continue;
+                    }
+                    $foundPartition = true;
+                    $errorCode      = $topicPartition->getErrorCode();
+                    if (ErrorCode::success($errorCode) && $topicPartition->getLeaderId() >= 0) {
                         return $topicPartition->getLeaderId();
                     }
+                    // An absent partition remains null for the caller's InvalidArgumentException;
+                    // an unelected/erroring leader instead forces one real metadata refresh.
+                    $lastError = ErrorCode::success($errorCode) ? ErrorCode::LEADER_NOT_AVAILABLE : $errorCode;
+                    break 2;
                 }
             }
+            if (!$foundPartition) {
+                return null;
+            }
+            if ($attempt === 0) {
+                $this->invalidateTopics([$topic]);
+            }
         }
+
+        ErrorCode::check($lastError);
 
         return null;
     }
@@ -286,12 +323,35 @@ class Broker
     /**
      * Set the Kafka Client Connection.
      */
+    /**
+     * @return array{host: string, port: int}
+     */
+    private static function parseAddress(string $address): array
+    {
+        $address = trim($address);
+        if (preg_match('/^\[([0-9A-Fa-f:.]+)](?::(\d+))?$/', $address, $matches) === 1) {
+            $host = $matches[1];
+            $port = isset($matches[2]) ? (int) $matches[2] : 9092;
+        } else {
+            if (substr_count($address, ':') > 1) {
+                throw new \InvalidArgumentException(sprintf('IPv6 broker addresses must be bracketed: %s', $address));
+            }
+            [$host, $port] = array_pad(explode(':', $address, 2), 2, 9092);
+            $port          = (int) $port;
+        }
+        if ($host === '' || $port < 1 || $port > 65535) {
+            throw new \InvalidArgumentException(sprintf('Invalid broker address %s', $address));
+        }
+
+        return ['host' => $host, 'port' => $port];
+    }
+
     private function setClientConnection(?int $brokerId): ClientInterface
     {
-        $url         = parse_url($this->brokers[$brokerId]);
+        $url         = self::parseAddress($this->brokers[$brokerId]);
         $clientClass = KafkaUtil::getClientClass($this->config->getClient());
         /** @var ClientInterface $client */
-        $client = new $clientClass($url['host'], $url['port'] ?? 9092, $this->config, KafkaUtil::getSocketClass($this->config->getSocket()));
+        $client = new $clientClass($url['host'], $url['port'], $this->config, KafkaUtil::getSocketClass($this->config->getSocket()));
         $client->connect();
         $this->clients[$brokerId] = $client;
 

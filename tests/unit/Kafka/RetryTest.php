@@ -158,6 +158,82 @@ class RetryTest extends TestCase
             $this->assertSame(1, $calls);
         });
     }
+
+    public function testSwooleClientDoesNotRegisterNoResponseRequests(): void
+    {
+        self::coRun(function (): void {
+            $client = new SwooleClient('127.0.0.1', 1, new CommonConfig(), ShortFrameSocket::class);
+            for ($i = 0; $i < 5; $i++) {
+                $client->send(new ApiVersionsRequest(), null, false);
+            }
+
+            $this->assertSame([0, 0], $this->requestState($client));
+            $client->close();
+        });
+    }
+
+    public function testSwooleClientCleansRequestStateWhenSendFails(): void
+    {
+        self::coRun(function (): void {
+            $client = new SwooleClient('127.0.0.1', 1, new CommonConfig(), SendErrorSocket::class);
+            try {
+                $client->send(new ApiVersionsRequest());
+                $this->fail('a failed write must not return a correlation id');
+            } catch (SocketException) {
+            }
+
+            $this->assertSame([0, 0], $this->requestState($client));
+        });
+    }
+
+    public function testSwooleClientCleansAllRequestStateAfterTimeout(): void
+    {
+        self::coRun(function (): void {
+            $config = (new CommonConfig())->setRecvTimeout(0.01);
+            $client = new SwooleClient('127.0.0.1', 1, $config, TimeoutSocket::class);
+            $id     = $client->send(new ApiVersionsRequest());
+            try {
+                $client->recv($id);
+                $this->fail('a silent socket must time out');
+            } catch (\RuntimeException $exception) {
+                $this->assertSame('Recv data timeout', $exception->getMessage());
+            }
+
+            $this->assertSame([0, 0], $this->requestState($client));
+            $this->assertTrue($client->getSocket()->closed);
+        });
+    }
+
+    public function testSwooleClientCloseDoesNotBlockOnAFullChannel(): void
+    {
+        self::coRun(function (): void {
+            $client  = new SwooleClient('127.0.0.1', 1, new CommonConfig(), ShortFrameSocket::class);
+            $channel = new Coroutine\Channel(1);
+            $channel->push('buffered-response');
+            $channels = new \ReflectionProperty(SwooleClient::class, 'recvChannels');
+            $channels->setAccessible(true);
+            $channels->setValue($client, [1 => $channel]);
+
+            $client->close();
+
+            // The first buffered result wins; a second terminal notification must not block.
+            $this->assertSame('buffered-response', $channel->pop());
+            $this->assertSame([0, 0], $this->requestState($client));
+        });
+    }
+
+    /**
+     * @return int[]
+     */
+    private function requestState(SwooleClient $client): array
+    {
+        $channels = new \ReflectionProperty(SwooleClient::class, 'recvChannels');
+        $channels->setAccessible(true);
+        $maps = new \ReflectionProperty(SyncClient::class, 'waitResponseMaps');
+        $maps->setAccessible(true);
+
+        return [\count($channels->getValue($client)), \count($maps->getValue($client))];
+    }
 }
 
 class ClosedSocket implements SocketInterface
@@ -261,6 +337,38 @@ class ShortFrameSocket implements SocketInterface
     public function recv(int $length, ?float $timeout = null): string
     {
         return 'abc';
+    }
+}
+
+class SendErrorSocket extends ShortFrameSocket
+{
+    public function send(string $data, ?float $timeout = null): int
+    {
+        throw new SocketException('write failed');
+    }
+}
+
+class TimeoutSocket extends ShortFrameSocket
+{
+    public bool $closed = false;
+
+    public function isConnected(): bool
+    {
+        return !$this->closed;
+    }
+
+    public function close(): bool
+    {
+        $this->closed = true;
+
+        return true;
+    }
+
+    public function recv(int $length, ?float $timeout = null): string
+    {
+        Coroutine::sleep(10);
+
+        return '';
     }
 }
 

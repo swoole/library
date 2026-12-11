@@ -46,9 +46,14 @@ class ConsumeMessage
     protected $headers;
 
     /**
+     * @var int|null
+     */
+    protected $offset;
+
+    /**
      * @param RecordHeader[] $headers
      */
-    public function __construct(Consumer $consumer, string $topic, int $partition, ?string $key, ?string $value, array $headers)
+    public function __construct(Consumer $consumer, string $topic, int $partition, ?string $key, ?string $value, array $headers, ?int $offset = null)
     {
         $this->consumer  = $consumer;
         $this->topic     = $topic;
@@ -56,6 +61,7 @@ class ConsumeMessage
         $this->key       = $key;
         $this->value     = $value;
         $this->headers   = $headers;
+        $this->offset    = $offset;
     }
 
     public function getConsumer(): Consumer
@@ -92,6 +98,11 @@ class ConsumeMessage
         $this->partition = $partition;
 
         return $this;
+    }
+
+    public function getOffset(): ?int
+    {
+        return $this->offset;
     }
 
     public function getKey(): ?string
