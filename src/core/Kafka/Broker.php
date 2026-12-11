@@ -177,7 +177,7 @@ class Broker
                 return $response;
             }
             $pending = $retryTopics;
-            usleep(100000);
+            KafkaUtil::sleep(0.1);
         }
 
         return $response;
@@ -263,6 +263,22 @@ class Broker
         }
 
         return $this->topicsMeta;
+    }
+
+    /**
+     * Drop both the readiness marker and the cached response, so the next lookup really refreshes.
+     *
+     * @param string[] $topics
+     */
+    public function invalidateTopics(array $topics): void
+    {
+        if ($topics === []) {
+            return;
+        }
+        $this->metaUpdatedTopics = array_values(array_diff($this->metaUpdatedTopics, $topics));
+        $this->topicsMeta        = array_values(array_filter($this->topicsMeta, static function (MetadataResponseTopic $topicMeta) use ($topics): bool {
+            return !\in_array($topicMeta->getName(), $topics, true);
+        }));
     }
 
     public function getBrokerIdByTopic(string $topic, int $partition): ?int

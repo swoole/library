@@ -11,10 +11,13 @@ declare(strict_types=1);
 
 namespace Swoole\Kafka\Consumer;
 
+use Swoole\Coroutine\Channel;
 use Swoole\Kafka\Broker;
 use Swoole\Kafka\Consumer\Assignor\PartitionAssignorInterface;
 use Swoole\Kafka\Consumer\Struct\ConsumerGroupMemberMetadata;
+use Swoole\Kafka\Exception\ConnectionException;
 use Swoole\Kafka\Exception\KafkaErrorException;
+use Swoole\Kafka\Exception\SocketException;
 use Swoole\Kafka\Group\CoordinatorType;
 use Swoole\Kafka\Group\GroupManager;
 use Swoole\Kafka\Group\ProtocolType;
@@ -96,6 +99,36 @@ class Consumer
     /**
      * @var bool
      */
+    private $rejoining = false;
+
+    /**
+     * @var bool
+     */
+    private $rejoinRequired = false;
+
+    /**
+     * @var bool
+     */
+    private $resetMemberId = false;
+
+    /**
+     * @var bool
+     */
+    private $closing = false;
+
+    /**
+     * @var int
+     */
+    private $assignmentEpoch = 0;
+
+    /**
+     * @var Channel[]
+     */
+    private $rejoinWaiters = [];
+
+    /**
+     * @var bool
+     */
     private $started = false;
 
     /**
@@ -171,85 +204,80 @@ class Consumer
         Trace::log('consumer construct done ' . $groupId);
     }
 
+    public function __destruct()
+    {
+        // Destruction only releases local resources. A network LeaveGroup can block shutdown;
+        // explicit close() remains responsible for leaving the group cleanly.
+        try {
+            $this->stopHeartbeat();
+            $this->broker->close();
+        } catch (\Throwable) {
+        }
+    }
+
     public function rejoin(): void
     {
-        rejoinBegin:
+        if ($this->rejoining) {
+            // Only one coroutine owns JoinGroup/SyncGroup. Waiting here always yields, so the
+            // start() loop cannot starve the coroutine performing the rejoin.
+            $channel               = new Channel(1);
+            $this->rejoinWaiters[] = $channel;
+            $failure               = $channel->pop(-1);
+            if ($failure instanceof \Throwable) {
+                throw $failure;
+            }
+
+            return;
+        }
+
+        $this->rejoining      = true;
+        $this->rejoinRequired = true;
+        $this->messages       = [];
+        $this->assignmentEpoch++;
+        $this->stopHeartbeat();
         try {
-            Trace::log(sprintf('rejoin begin member=%s', $this->memberId));
-            $this->stopHeartbeat();
-
-            $config       = $this->config;
-            $groupManager = $this->groupManager;
-            $groupId      = $config->getGroupId();
-            $topics       = $config->getTopic();
-
-            $metadata = new ConsumerGroupMemberMetadata();
-            $metadata->setTopics($config->getTopic());
-            $metadataContent = $metadata->pack();
-            $protocolName    = 'group';
-            $protocols       = [
-                (new JoinGroupRequestProtocol())->setName($protocolName)->setMetadata($metadataContent),
-            ];
-
-            // joinGroup. A static member must send the member id from the previous join, or the broker fences it.
-            $memberId           = $this->memberId !== '' ? $this->memberId : $config->getMemberId();
-            $response           = $groupManager->joinGroup($groupId, $memberId, ProtocolType::CONSUMER, $config->getGroupInstanceId(), $protocols, (int) ($config->getSessionTimeout() * 1000), (int) ($config->getRebalanceTimeout() * 1000), $config->getGroupRetry(), $config->getGroupRetrySleep());
-            $this->memberId     = $response->getMemberId();
-            $this->generationId = $response->getGenerationId();
-
-            // syncGroup
-            if ($this->groupManager->isLeader()) {
-                $assignorClass = $config->getPartitionAssignmentStrategy();
-                /** @var PartitionAssignorInterface $assignor */
-                $assignor    = new $assignorClass();
-                $assignments = $assignor->assign($this->broker->getTopicsMeta(), $this->groupManager->getJoinGroupResponse()->getMembers());
-                $response    = $groupManager->syncGroup($groupId, $config->getGroupInstanceId(), $this->memberId, $this->generationId, $protocolName, ProtocolType::CONSUMER, $assignments, $config->getGroupRetry(), $config->getGroupRetrySleep());
-            } else {
-                $response = $groupManager->syncGroup($groupId, $config->getGroupInstanceId(), $this->memberId, $this->generationId, $protocolName, ProtocolType::CONSUMER, [], $config->getGroupRetry(), $config->getGroupRetrySleep());
+            $this->performRejoin();
+            $this->rejoinRequired = false;
+            $failure              = null;
+        } catch (\Throwable $e) {
+            $failure = $e;
+        } finally {
+            $this->rejoining = false;
+            if (!$this->closing && !$this->manualAssignment && $this->heartbeatTimerId === null) {
+                $this->startHeartbeat();
             }
-
-            $this->consumerGroupMemberAssignment = $consumerGroupMemberAssignment = new ConsumerGroupMemberAssignment();
-            $data                                = $response->getAssignment();
-            if ($data !== '') {
-                $consumerGroupMemberAssignment->unpack($data);
+            $waiters             = $this->rejoinWaiters;
+            $this->rejoinWaiters = [];
+            foreach ($waiters as $waiter) {
+                if (!$waiter->isFull()) {
+                    $waiter->push($failure);
+                }
             }
-
-            $this->initFetchOptions();
-
-            foreach ($topics as $topic) {
-                $this->offsetManagers[$topic] = $offsetManager = new OffsetManager($this->broker, $this->coordinator->getNodeId(), $topic, $this->getPartitions($topic), $groupId, $config->getGroupInstanceId(), $this->memberId, $this->generationId);
-                $offsetManager->updateOffsets($config->getOffsetRetry());
-            }
-
-            $this->rejoinAttempts = 0;
-            $this->startHeartbeat();
-            Trace::log(sprintf('rejoin done member=%s generation=%d', $this->memberId, $this->generationId));
-        } catch (KafkaErrorException $ke) {
-            switch ($ke->getCode()) {
-                case ErrorCode::REBALANCE_IN_PROGRESS:
-                case ErrorCode::UNKNOWN_MEMBER_ID:
-                case ErrorCode::FENCED_INSTANCE_ID:
-                    if (++$this->rejoinAttempts > $this->config->getGroupRetry()) {
-                        throw $ke;
-                    }
-                    Trace::log(sprintf('rejoin retry code=%d attempt=%d', $ke->getCode(), $this->rejoinAttempts));
-                    goto rejoinBegin;
-                default:
-                    throw $ke;
-            }
+        }
+        if ($failure !== null) {
+            throw $failure;
         }
     }
 
     public function close(): void
     {
         Trace::log('consumer close member=' . $this->memberId);
-        if (!$this->manualAssignment && $this->memberId !== '') {
-            $config  = $this->config;
-            $groupId = $config->getGroupId();
-            $this->groupManager->leaveGroup($groupId, $this->memberId, $config->getGroupInstanceId(), $config->getGroupRetry(), $config->getGroupRetrySleep());
-        }
-        $this->broker->close();
+        $this->closing  = true;
+        $this->started  = false;
+        $this->messages = [];
+        $this->assignmentEpoch++;
+        // Stop timer callbacks first, and always release every broker connection even when the
+        // coordinator is unreachable during LeaveGroup.
         $this->stopHeartbeat();
+        try {
+            if (!$this->manualAssignment && $this->memberId !== '') {
+                $config  = $this->config;
+                $groupId = $config->getGroupId();
+                $this->groupManager->leaveGroup($groupId, $this->memberId, $config->getGroupInstanceId(), $config->getGroupRetry(), $config->getGroupRetrySleep());
+            }
+        } finally {
+            $this->broker->close();
+        }
         Trace::log('consumer close done');
     }
 
@@ -259,22 +287,42 @@ class Consumer
         if ($consumeCallback === null) {
             throw new \InvalidArgumentException('consumeCallback must not null');
         }
-        $interval      = (int) ($this->config->getInterval() * 1000000);
+        $interval      = $this->config->getInterval();
         $this->started = true;
         $autoCommit    = $this->config->getAutoCommit();
         while ($this->started) {
-            $message = $this->consume();
-            if ($message === null) {
-                if ($interval > 0 && $this->emptyMessageCountInLoop === \count($this->fetchOptions)) {
-                    // When the empty message count is equal with the count of fetch options,
-                    // We must sleep some micro seconds to avoid dead cycle.
-                    usleep($interval);
+            try {
+                $message = $this->consume();
+                if ($message === null) {
+                    if ($interval > 0 && $this->emptyMessageCountInLoop === \count($this->fetchOptions)) {
+                        KafkaUtil::sleep($interval);
+                    } else {
+                        // Even interval=0 must yield when a fetch was skipped or returned no I/O.
+                        KafkaUtil::sleep(0.001);
+                    }
+                } else {
+                    $consumeCallback($message);
+                    if ($autoCommit) {
+                        $this->ack($message);
+                    }
                 }
-            } else {
-                $consumeCallback($message);
-                if ($autoCommit) {
-                    $this->ack($message);
+            } catch (\Throwable $e) {
+                $retryable = $e instanceof ConnectionException || $e instanceof SocketException || ($e instanceof \RuntimeException && $e->getMessage() === 'Recv data timeout');
+                if (!$retryable) {
+                    throw $e;
                 }
+                // A long-running start() loop survives a network outage. Fatal protocol errors,
+                // callback bugs and offset-state errors still propagate to the application.
+                Trace::log(sprintf('consume retry after %s: %s', $e::class, $e->getMessage()));
+                try {
+                    $callback = $this->config->getExceptionCallback();
+                    if ($callback) {
+                        $callback($e);
+                    }
+                } catch (\Throwable $callbackError) {
+                    Trace::log(sprintf('consume exception callback failed %s: %s', $callbackError::class, $callbackError->getMessage()));
+                }
+                KafkaUtil::sleep($this->config->getGroupRetrySleep());
             }
         }
     }
@@ -289,15 +337,61 @@ class Consumer
         if ($this->messages === []) {
             $this->fetchMessages();
         }
-        return array_shift($this->messages);
+        $message = array_shift($this->messages);
+        if ($message !== null) {
+            $offset = $message->getOffset();
+            if ($offset === null) {
+                throw new \RuntimeException('A consumed record is missing its absolute offset');
+            }
+            $this->getOffsetManager($message->getTopic())->trackConsumedOffset($message->getPartition(), $offset);
+        }
+
+        return $message;
     }
 
     public function ack(ConsumeMessage $message): void
     {
-        $offsetManager = $this->getOffsetManager($message->getTopic());
+        if ($message->getConsumer() !== $this) {
+            throw new \InvalidArgumentException('Cannot acknowledge a message issued by another consumer');
+        }
+        $offset = $message->getOffset();
+        if ($offset === null) {
+            throw new \InvalidArgumentException('Cannot acknowledge a message without its absolute offset');
+        }
+
+        $topic         = $message->getTopic();
+        $offsetManager = $this->getOffsetManager($topic);
         $partition     = $message->getPartition();
-        $offsetManager->addFetchOffset($partition);
-        $offsetManager->saveOffsets($partition, $this->config->getOffsetRetry());
+        $offsetManager->ackOffset($partition, $offset);
+        if ($this->config->getGroupId() === '') {
+            // Manual assignment without a group has no coordinator: ack advances local progress only.
+            return;
+        }
+
+        $commitOffset = $offsetManager->getCommitOffset($partition);
+        for ($attempt = 0; $attempt <= $this->config->getGroupRetry(); $attempt++) {
+            try {
+                $offsetManager->saveOffsets($partition, $this->config->getOffsetRetry());
+                $offsetManager->advanceFetchOffset($partition, $commitOffset);
+
+                return;
+            } catch (KafkaErrorException $e) {
+                $code = $e->getCode();
+                if ($attempt >= $this->config->getGroupRetry()) {
+                    throw $e;
+                }
+                if (\in_array($code, [ErrorCode::UNKNOWN_MEMBER_ID, ErrorCode::ILLEGAL_GENERATION, ErrorCode::REBALANCE_IN_PROGRESS], true)) {
+                    $this->rejoin();
+                    $offsetManager = $this->getOffsetManager($topic);
+                    $offsetManager->restoreCommitOffset($partition, $commitOffset);
+                } elseif (\in_array($code, [ErrorCode::NOT_COORDINATOR, ErrorCode::COORDINATOR_NOT_AVAILABLE], true)) {
+                    $this->refreshCoordinator();
+                } else {
+                    throw $e;
+                }
+                KafkaUtil::sleep($this->config->getGroupRetrySleep());
+            }
+        }
     }
 
     public function getConfig(): ConsumerConfig
@@ -348,13 +442,20 @@ class Consumer
         $this->fetchOptions = $fetchOptions;
     }
 
-    protected function fetchMessages(): void
+    protected function fetchMessages(int $attempt = 0): void
     {
         // A fetch during rejoin uses a member the coordinator has not accepted yet.
         // A manually assigned consumer has no group generation and does not heartbeat.
         if (!$this->manualAssignment) {
+            if ($this->rejoining || $this->rejoinRequired) {
+                $this->rejoin();
+
+                return;
+            }
             if ($this->heartbeatTimerId === null) {
                 Trace::log('fetch skipped heartbeat stopped');
+                KafkaUtil::sleep(0.001);
+
                 return;
             }
             $this->checkBeartbeat();
@@ -379,47 +480,59 @@ class Consumer
         if (empty($this->fetchOptions)) {
             // avoid dead cycle.
             Trace::log('fetch sleep empty options');
-            sleep(1);
+            KafkaUtil::sleep(1);
         }
         if (!$currentList) {
             return;
         }
+        $requestedOffsets = [];
         foreach ($currentList as $topic => $partitions) {
+            $topic           = (string) $topic;
             $fetchPartitions = [];
             foreach ($partitions as $partition) {
-                $fetchPartitions[] = (new FetchPartition())->setPartitionIndex($partition)->setFetchOffset($this->getOffsetManager($topic)->getFetchOffset($partition))->setMaxBytes($config->getMaxBytes());
+                $requestedOffsets[$topic][$partition] = $this->getOffsetManager($topic)->getFetchOffset($partition);
+                $fetchPartitions[]                    = (new FetchPartition())->setPartitionIndex($partition)->setFetchOffset($requestedOffsets[$topic][$partition])->setMaxBytes($config->getMaxBytes());
             }
             $topics[] = (new FetchableTopic())->setName($topic)->setFetchPartitions($fetchPartitions);
         }
         $request->setTopics($topics);
 
+        $assignmentEpoch = $this->assignmentEpoch;
         /** @var FetchResponse $response */
         $response  = $this->broker->getClient($nodeId)->sendRecv($request);
-        $errorCode = $response->getErrorCode();
-        switch ($errorCode) {
-            case ErrorCode::REBALANCE_IN_PROGRESS:
-                $this->rejoin();
-
-                return;
-            default:
-                ErrorCode::check($errorCode);
+        if ($assignmentEpoch !== $this->assignmentEpoch) {
+            return;
         }
+        $errorCode = $response->getErrorCode();
+        if ($errorCode === ErrorCode::REBALANCE_IN_PROGRESS && !$this->manualAssignment) {
+            $this->rejoin();
 
-        $messages = [];
+            return;
+        }
+        if (ErrorCode::canRetry($errorCode)) {
+            $this->retryFetch($attempt, $errorCode);
+
+            return;
+        }
+        ErrorCode::check($errorCode);
+
+        $messages     = [];
+        $madeProgress = false;
+        $truncated    = false;
         foreach ($response->getTopics() as $topic) {
+            $topicName            = $topic->getName();
+            $offsetManager        = $this->getOffsetManager($topicName);
             $needUpdatePartitions = [];
             foreach ($topic->getPartitions() as $partition) {
-                $errorCode = $partition->getErrorCode();
+                $partitionIndex = $partition->getPartitionIndex();
+                $errorCode      = $partition->getErrorCode();
                 switch ($errorCode) {
                     case ErrorCode::OFFSET_OUT_OF_RANGE:
-                        $needUpdatePartitions[] = $partition->getPartitionIndex();
+                        $needUpdatePartitions[] = $partitionIndex;
                         break;
-                    case ErrorCode::UNKNOWN_TOPIC_OR_PARTITION:
-                    case ErrorCode::LEADER_NOT_AVAILABLE:
-                    case ErrorCode::NOT_LEADER_OR_FOLLOWER:
-                    case ErrorCode::REPLICA_NOT_AVAILABLE:
                     case ErrorCode::UNKNOWN_MEMBER_ID:
-                    case ErrorCode::FENCED_INSTANCE_ID:
+                    case ErrorCode::ILLEGAL_GENERATION:
+                    case ErrorCode::REBALANCE_IN_PROGRESS:
                         if ($this->manualAssignment) {
                             ErrorCode::check($errorCode);
                         }
@@ -427,16 +540,43 @@ class Consumer
 
                         return;
                     default:
+                        if (ErrorCode::canRetry($errorCode)) {
+                            $this->retryFetch($attempt, $errorCode);
+
+                            return;
+                        }
                         ErrorCode::check($errorCode);
-                        foreach ($partition->getRecords()->getRecords() as $record) {
-                            $messages[] = new ConsumeMessage($this, $topic->getName(), $partition->getPartitionIndex(), $record->getKey(), $record->getValue(), $record->getHeaders());
+                        $recordBatch = $partition->getRecords();
+                        $requested   = $requestedOffsets[$topicName][$partitionIndex] ?? $offsetManager->getFetchOffset($partitionIndex);
+                        $nextOffset  = $recordBatch->getNextOffset();
+                        if ($nextOffset !== null) {
+                            $offsetManager->advanceFetchOffset($partitionIndex, $nextOffset);
+                            $madeProgress = $madeProgress || $nextOffset > $requested;
+                        }
+                        $truncated = $truncated || $recordBatch->isTruncated();
+                        foreach ($recordBatch->getRecords() as $record) {
+                            $recordOffset = $record->getOffset();
+                            if ($recordOffset === null) {
+                                throw new \RuntimeException('A fetched record is missing its absolute offset');
+                            }
+                            // Brokers return the whole batch when the requested offset falls in
+                            // its middle. Deliver only records at or after the request snapshot.
+                            if ($recordOffset < $requested) {
+                                continue;
+                            }
+                            $messages[] = new ConsumeMessage($this, $topicName, $partitionIndex, $record->getKey(), $record->getValue(), $record->getHeaders(), $recordOffset);
                         }
                 }
             }
             if ($needUpdatePartitions) {
-                $offsetManager = $this->getOffsetManager($topic->getName());
-                $offsetManager->updateListOffsets($needUpdatePartitions);
+                $offsetManager->updateListOffsets($needUpdatePartitions, $config->getOffsetRetry());
             }
+        }
+        if (!$madeProgress && $truncated && $messages === []) {
+            throw new \RuntimeException('Fetch made no progress because every batch was truncated; increase maxBytes or maxFrameLength');
+        }
+        if ($assignmentEpoch !== $this->assignmentEpoch) {
+            return;
         }
         $this->messages = $messages;
         if (empty($messages)) {
@@ -447,13 +587,25 @@ class Consumer
     protected function startHeartbeat(): void
     {
         $this->lastHeartbeatTime = microtime(true);
-        $this->heartbeatTimerId  = $this->timer->tick((int) ($this->config->getGroupHeartbeat() * 1000), function () {
+        $self                    = \WeakReference::create($this);
+        $this->heartbeatTimerId  = $this->timer->tick((int) ($this->config->getGroupHeartbeat() * 1000), static function () use ($self) {
+            $consumer = $self->get();
+            if (!$consumer instanceof self) {
+                return;
+            }
             try {
-                $this->heartbeat();
-            } catch (KafkaErrorException $e) {
-                $callback = $this->getConfig()->getExceptionCallback();
-                if ($callback) {
-                    $callback($e);
+                $consumer->heartbeat();
+            } catch (\Throwable $e) {
+                // An uncaught timer exception is process-fatal. Keep the timer alive so a later
+                // tick can retry, and report through the configured callback when available.
+                Trace::log(sprintf('heartbeat failed %s: %s', $e::class, $e->getMessage()));
+                try {
+                    $callback = $consumer->getConfig()->getExceptionCallback();
+                    if ($callback) {
+                        $callback($e);
+                    }
+                } catch (\Throwable $callbackError) {
+                    Trace::log(sprintf('heartbeat exception callback failed %s: %s', $callbackError::class, $callbackError->getMessage()));
                 }
             }
         });
@@ -476,8 +628,12 @@ class Consumer
             switch ($kafkaErrorException->getCode()) {
                 case ErrorCode::REBALANCE_IN_PROGRESS:
                 case ErrorCode::UNKNOWN_MEMBER_ID:
-                case ErrorCode::FENCED_INSTANCE_ID:
+                case ErrorCode::ILLEGAL_GENERATION:
                     $this->rejoin();
+                    break;
+                case ErrorCode::NOT_COORDINATOR:
+                case ErrorCode::COORDINATOR_NOT_AVAILABLE:
+                    $this->refreshCoordinator();
                     break;
                 default:
                     throw $kafkaErrorException;
@@ -492,21 +648,6 @@ class Consumer
             $this->lastHeartbeatTime = $time;
             $this->heartbeat();
         }
-    }
-
-    protected function getPartitions(string $topic): array
-    {
-        $partitions = [];
-        foreach ($this->broker->getTopicsMeta() as $topicMeta) {
-            if ($topicMeta->getName() === $topic) {
-                foreach ($topicMeta->getPartitions() as $partition) {
-                    $partitions[] = $partition->getPartitionIndex();
-                }
-                break;
-            }
-        }
-
-        return $partitions;
     }
 
     /**
@@ -525,6 +666,110 @@ class Consumer
         }
 
         return $partitions;
+    }
+
+    private function performRejoin(): void
+    {
+        rejoinBegin:
+        try {
+            Trace::log(sprintf('rejoin begin member=%s', $this->memberId));
+            $config       = $this->config;
+            $groupManager = $this->groupManager;
+            $groupId      = $config->getGroupId();
+            $topics       = $config->getTopic();
+
+            $metadata = new ConsumerGroupMemberMetadata();
+            $metadata->setTopics($config->getTopic());
+            $metadataContent = $metadata->pack();
+            $protocolName    = 'group';
+            $protocols       = [
+                (new JoinGroupRequestProtocol())->setName($protocolName)->setMetadata($metadataContent),
+            ];
+
+            // UNKNOWN_MEMBER_ID requires a fresh registration; otherwise preserve the member id
+            // (and the static instance id) across generation and rebalance changes.
+            $memberId            = $this->resetMemberId ? '' : ($this->memberId !== '' ? $this->memberId : $config->getMemberId());
+            $response            = $groupManager->joinGroup($groupId, $memberId, ProtocolType::CONSUMER, $config->getGroupInstanceId(), $protocols, (int) ($config->getSessionTimeout() * 1000), (int) ($config->getRebalanceTimeout() * 1000), $config->getGroupRetry(), $config->getGroupRetrySleep());
+            $this->memberId      = $response->getMemberId();
+            $this->generationId  = $response->getGenerationId();
+            $this->resetMemberId = false;
+
+            if ($this->groupManager->isLeader()) {
+                $assignorClass = $config->getPartitionAssignmentStrategy();
+                /** @var PartitionAssignorInterface $assignor */
+                $assignor    = new $assignorClass();
+                $assignments = $assignor->assign($this->broker->getTopicsMeta(), $this->groupManager->getJoinGroupResponse()->getMembers());
+                $response    = $groupManager->syncGroup($groupId, $config->getGroupInstanceId(), $this->memberId, $this->generationId, $protocolName, ProtocolType::CONSUMER, $assignments, $config->getGroupRetry(), $config->getGroupRetrySleep());
+            } else {
+                $response = $groupManager->syncGroup($groupId, $config->getGroupInstanceId(), $this->memberId, $this->generationId, $protocolName, ProtocolType::CONSUMER, [], $config->getGroupRetry(), $config->getGroupRetrySleep());
+            }
+
+            $this->consumerGroupMemberAssignment = $consumerGroupMemberAssignment = new ConsumerGroupMemberAssignment();
+            $data                                = $response->getAssignment();
+            if ($data !== '') {
+                $consumerGroupMemberAssignment->unpack($data);
+            }
+
+            $this->initFetchOptions();
+            $this->offsetManagers = [];
+            foreach ($topics as $topic) {
+                $topic = (string) $topic;
+                // OffsetCommit ownership follows this member's SyncGroup assignment, not every
+                // partition present in cluster metadata.
+                $this->offsetManagers[$topic] = $offsetManager = new OffsetManager($this->broker, $this->coordinator->getNodeId(), $topic, $this->getFetchPartitions($topic), $groupId, $config->getGroupInstanceId(), $this->memberId, $this->generationId);
+                $offsetManager->updateOffsets($config->getOffsetRetry());
+            }
+
+            $this->rejoinAttempts = 0;
+            Trace::log(sprintf('rejoin done member=%s generation=%d', $this->memberId, $this->generationId));
+        } catch (KafkaErrorException $ke) {
+            switch ($ke->getCode()) {
+                case ErrorCode::UNKNOWN_MEMBER_ID:
+                    $this->memberId      = '';
+                    $this->generationId  = -1;
+                    $this->resetMemberId = true;
+                    // Fall through to the bounded membership retry.
+                    // no break
+                case ErrorCode::ILLEGAL_GENERATION:
+                case ErrorCode::REBALANCE_IN_PROGRESS:
+                case ErrorCode::NOT_COORDINATOR:
+                case ErrorCode::COORDINATOR_NOT_AVAILABLE:
+                    if (++$this->rejoinAttempts > $this->config->getGroupRetry()) {
+                        throw $ke;
+                    }
+                    if (\in_array($ke->getCode(), [ErrorCode::NOT_COORDINATOR, ErrorCode::COORDINATOR_NOT_AVAILABLE], true)) {
+                        $this->refreshCoordinator();
+                    }
+                    Trace::log(sprintf('rejoin retry code=%d attempt=%d', $ke->getCode(), $this->rejoinAttempts));
+                    KafkaUtil::sleep($this->config->getGroupRetrySleep());
+                    goto rejoinBegin;
+                default:
+                    // FENCED_INSTANCE_ID means another static instance owns this identity.
+                    throw $ke;
+            }
+        }
+    }
+
+    private function refreshCoordinator(): void
+    {
+        $config            = $this->config;
+        $this->coordinator = $this->groupManager->findCoordinator($config->getGroupId(), CoordinatorType::GROUP, $config->getGroupRetry(), $config->getGroupRetrySleep());
+        foreach ($this->offsetManagers as $offsetManager) {
+            $offsetManager->setCoordinatorNodeId($this->coordinator->getNodeId());
+        }
+    }
+
+    private function retryFetch(int $attempt, int $errorCode): void
+    {
+        if ($attempt >= $this->config->getGroupRetry()) {
+            ErrorCode::check($errorCode);
+        }
+        $topics = $this->config->getTopic();
+        $this->broker->invalidateTopics($topics);
+        $this->broker->getTopicsMeta($topics);
+        $this->initFetchOptions();
+        KafkaUtil::sleep($this->config->getGroupRetrySleep());
+        $this->fetchMessages($attempt + 1);
     }
 
     private function resolveTopicPattern(): void
@@ -574,6 +819,7 @@ class Consumer
 
         $groupTopics = [];
         foreach ($byTopic as $topic => $indexes) {
+            $topic         = (string) $topic;
             $groupTopics[] = (new ConsumerGroupTopic())->setTopicName($topic)->setPartitions($indexes);
         }
         $assignment = new ConsumerGroupMemberAssignment();
@@ -589,11 +835,12 @@ class Consumer
             $nodeId             = $this->coordinator->getNodeId();
         }
         foreach ($byTopic as $topic => $indexes) {
+            $topic                        = (string) $topic;
             $this->offsetManagers[$topic] = $offsetManager = new OffsetManager($this->broker, $nodeId, $topic, $indexes, $groupId, null, '', -1);
             if ($groupId !== '') {
                 $offsetManager->updateOffsets($config->getOffsetRetry());
             } else {
-                $offsetManager->updateListOffsets($indexes);
+                $offsetManager->updateListOffsets($indexes, $config->getOffsetRetry());
             }
         }
     }
