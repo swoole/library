@@ -39,6 +39,13 @@ class Record extends AbstractStruct
     protected $offsetDelta = 0;
 
     /**
+     * Absolute broker offset. This is derived while decoding and is not part of the record wire format.
+     *
+     * @var int|null
+     */
+    protected $offset;
+
+    /**
      * @var string|null
      */
     protected $key;
@@ -108,20 +115,19 @@ class Record extends AbstractStruct
         $data              = substr($data, $tmpSize);
 
         $len = VarInt::unpack($data, $tmpSize);
-        if ($len > 0) {
-            $this->key = substr($data, $tmpSize, $len);
-            $data      = substr($data, $tmpSize + $len);
-        } else {
-            $data = substr($data, $tmpSize);
+        if ($len < -1) {
+            throw new \RuntimeException(sprintf('Invalid record key length %d', $len));
         }
+        // VarInt -1 is null, while zero is a real empty string (not a tombstone).
+        $this->key = $len === -1 ? null : substr($data, $tmpSize, $len);
+        $data      = substr($data, $tmpSize + max($len, 0));
 
         $len = VarInt::unpack($data, $tmpSize);
-        if ($len > 0) {
-            $this->value = substr($data, $tmpSize, $len);
-            $data        = substr($data, $tmpSize + $len);
-        } else {
-            $data = substr($data, $tmpSize);
+        if ($len < -1) {
+            throw new \RuntimeException(sprintf('Invalid record value length %d', $len));
         }
+        $this->value = $len === -1 ? null : substr($data, $tmpSize, $len);
+        $data        = substr($data, $tmpSize + max($len, 0));
 
         $this->headers = VarIntCompactArray::unpack($data, $tmpSize, RecordHeader::class) ?? [];
     }
@@ -182,6 +188,18 @@ class Record extends AbstractStruct
     public function setOffsetDelta(int $offsetDelta): self
     {
         $this->offsetDelta = $offsetDelta;
+
+        return $this;
+    }
+
+    public function getOffset(): ?int
+    {
+        return $this->offset;
+    }
+
+    public function setOffset(?int $offset): self
+    {
+        $this->offset = $offset;
 
         return $this;
     }
