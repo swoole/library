@@ -204,8 +204,10 @@ class Producer
             if (!$hasResponse) {
                 return null;
             }
-            /** @var ProduceResponse $result */
             $result = $client->recv($correlationId);
+            if (!$result instanceof ProduceResponse) {
+                throw new \RuntimeException('Unexpected Produce response type');
+            }
 
             return $result;
         } catch (ConnectionException|SocketException|\RuntimeException $e) {
