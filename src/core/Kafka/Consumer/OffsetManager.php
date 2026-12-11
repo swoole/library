@@ -110,6 +110,10 @@ class OffsetManager
 
     public function updateOffsets(int $retry = 0): void
     {
+        if ($this->partitions === []) {
+            $this->offsets = $this->commitOffsets = $this->metadatas = $this->deliveredOffsets = [];
+            return;
+        }
         $client = $this->broker->getClient($this->coordinatorNodeId);
 
         $request = new OffsetFetchRequest();
@@ -125,8 +129,9 @@ class OffsetManager
         $missing   = [];
         foreach ($response->getTopics() as $topic) {
             foreach ($topic->getPartitions() as $partition) {
+                ErrorCode::check($partition->getErrorCode());
                 $partitionIndex             = $partition->getPartitionIndex();
-                $metadatas[$partitionIndex] = $partition->getMetadata();
+                $metadatas[$partitionIndex] = $partition->getMetadata() ?? '';
                 $committed                  = $partition->getCommittedOffset();
                 if ($committed < 0) {
                     $missing[]                  = $partitionIndex;
@@ -147,45 +152,70 @@ class OffsetManager
 
     public function updateListOffsets(array $partitions, int $retry = 0): void
     {
-        $brokerPartitionMap = [];
-        $broker             = $this->broker;
-        $topicName          = $this->topic;
-        foreach ($partitions as $partition) {
-            $brokerPartitionMap[$broker->getBrokerIdByTopic($topicName, $partition)][] = $partition;
-        }
-        $topicsMeta = $broker->getTopicsMeta($topicName);
-        foreach ($brokerPartitionMap as $brokerId => $partitions) {
-            $request         = new ListOffsetRequest();
-            $topicPartitions = [];
-            foreach ($partitions as $partition) {
-                $topicPartitions[] = $listOffsetPartition = new ListOffsetPartition();
-                foreach ($topicsMeta as $topicMeta) {
-                    if ($topicMeta->getName() === $topicName) {
-                        foreach ($topicMeta->getPartitions() as $partitionObject) {
-                            if ($partition === $partitionObject->getPartitionIndex()) {
-                                $listOffsetPartition->setCurrentLeaderEpoch($partitionObject->getLeaderEpoch());
-                                break;
+        $pending   = array_values(array_unique($partitions));
+        $lastError = ErrorCode::UNKNOWN_SERVER_ERROR;
+        for ($attempt = 0; $attempt <= $retry && $pending !== []; $attempt++) {
+            $brokerPartitionMap = [];
+            $broker             = $this->broker;
+            $topicName          = $this->topic;
+            foreach ($pending as $partition) {
+                $brokerId = $broker->getBrokerIdByTopic($topicName, $partition);
+                if ($brokerId === null || $brokerId < 0) {
+                    throw new \RuntimeException(sprintf('Topic %s partition %d has no leader', $topicName, $partition));
+                }
+                $brokerPartitionMap[$brokerId][] = $partition;
+            }
+
+            foreach ($brokerPartitionMap as $brokerId => $brokerPartitions) {
+                $topicsMeta      = $broker->getTopicsMeta($topicName);
+                $topicPartitions = [];
+                foreach ($brokerPartitions as $partition) {
+                    $topicPartitions[] = $listOffsetPartition = new ListOffsetPartition();
+                    foreach ($topicsMeta as $topicMeta) {
+                        if ($topicMeta->getName() === $topicName) {
+                            foreach ($topicMeta->getPartitions() as $partitionObject) {
+                                if ($partition === $partitionObject->getPartitionIndex()) {
+                                    $listOffsetPartition->setCurrentLeaderEpoch($partitionObject->getLeaderEpoch());
+                                    break;
+                                }
                             }
+                            break;
                         }
-                        break;
+                    }
+                    $listOffsetPartition->setPartitionIndex($partition)->setTimestamp($this->resetTimestamp());
+                }
+                $request = (new ListOffsetRequest())->setTopics([
+                    (new ListOffsetTopic())->setName($topicName)->setPartitions($topicPartitions),
+                ]);
+                /** @var ListOffsetResponse $response */
+                $response = KafkaUtil::retry($broker->getClientByBrokerId($brokerId), $request, 0, 0);
+                foreach ($response->getTopics() as $topic) {
+                    foreach ($topic->getPartitions() as $partition) {
+                        $partitionIndex = $partition->getPartitionIndex();
+                        $errorCode      = $partition->getErrorCode();
+                        if (ErrorCode::success($errorCode)) {
+                            $this->offsets[$partitionIndex]          = $partition->getOffset();
+                            $this->commitOffsets[$partitionIndex]    = $partition->getOffset();
+                            $this->deliveredOffsets[$partitionIndex] = [];
+                            $pending                                 = array_values(array_diff($pending, [$partitionIndex]));
+                            continue;
+                        }
+                        // An error response has no usable offset; never persist its default -1.
+                        $lastError = $errorCode;
+                        if (!ErrorCode::canRetry($errorCode)) {
+                            ErrorCode::check($errorCode);
+                        }
                     }
                 }
-                $listOffsetPartition->setPartitionIndex($partition)->setTimestamp($this->resetTimestamp());
             }
-            $request->setTopics([
-                (new ListOffsetTopic())->setName($topicName)->setPartitions($topicPartitions),
-            ]);
-            $client = $broker->getClientByBrokerId($brokerId);
-            /** @var ListOffsetResponse $response */
-            $response = KafkaUtil::retry($client, $request, $retry, 0);
-            foreach ($response->getTopics() as $topic) {
-                foreach ($topic->getPartitions() as $partition) {
-                    $partitionIndex                           = $partition->getPartitionIndex();
-                    $this->offsets[$partitionIndex]           = $partition->getOffset();
-                    $this->commitOffsets[$partitionIndex]     = $partition->getOffset();
-                    $this->deliveredOffsets[$partitionIndex]  = [];
-                }
+
+            if ($pending !== [] && $attempt < $retry) {
+                $broker->invalidateTopics([$topicName]);
+                KafkaUtil::sleep($this->broker->getConfig()->getGroupRetrySleep());
             }
+        }
+        if ($pending !== []) {
+            ErrorCode::check($lastError);
         }
     }
 
@@ -223,6 +253,18 @@ class OffsetManager
     public function getMemberId(): string
     {
         return $this->memberId;
+    }
+
+    public function setCoordinatorNodeId(int $coordinatorNodeId): void
+    {
+        $this->coordinatorNodeId = $coordinatorNodeId;
+    }
+
+    public function restoreCommitOffset(int $partition, int $offset): void
+    {
+        // Rejoin fetches the broker's older committed position. Preserve an ack that is being
+        // retried with the new generation without skipping over unacknowledged local records.
+        $this->commitOffsets[$partition] = max($this->getCommitOffset($partition), $offset);
     }
 
     public function getFetchOffset(int $partition): int
@@ -317,23 +359,39 @@ class OffsetManager
             (new OffsetCommitRequestPartition())->setPartitionIndex($partition)->setCommittedOffset($offset)->setCommitTimestamp($timestamp)->setCommittedMetadata($this->metadatas[$partition] ?? ''),
         ]);
 
-        $broker = $this->broker;
+        $broker    = $this->broker;
+        $lastError = ErrorCode::UNKNOWN_SERVER_ERROR;
         for ($i = 0; $i <= $retry; $i++) {
             /** @var OffsetCommitResponse $response */
             $response = $broker->getClientByBrokerId($this->coordinatorNodeId)->sendRecv($request);
+            $found    = false;
             foreach ($response->getTopics() as $topic) {
                 foreach ($topic->getPartitions() as $topicPartition) {
+                    if ($topicPartition->getPartitionIndex() !== $partition) {
+                        continue;
+                    }
+                    $found     = true;
                     $errorCode = $topicPartition->getErrorCode();
                     if (ErrorCode::success($errorCode)) {
                         return;
                     }
-                    if (ErrorCode::canRetry($errorCode)) {
-                        continue 3;
+                    $lastError = $errorCode;
+                    // Membership and coordinator changes need Consumer state recovery, not a
+                    // blind retry against the same generation and node.
+                    if (\in_array($errorCode, [ErrorCode::NOT_COORDINATOR, ErrorCode::COORDINATOR_NOT_AVAILABLE], true) || !ErrorCode::canRetry($errorCode)) {
+                        ErrorCode::check($errorCode);
                     }
-                    ErrorCode::check($errorCode);
                 }
             }
+            if (!$found) {
+                throw new \RuntimeException(sprintf('OffsetCommit returned no result for partition %d', $partition));
+            }
+            if ($i < $retry) {
+                KafkaUtil::sleep($this->broker->getConfig()->getGroupRetrySleep());
+            }
         }
+        // Exhausting transient retries is a failed commit, never a successful silent return.
+        ErrorCode::check($lastError);
     }
 
     public function getGroupId(): string

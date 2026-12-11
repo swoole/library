@@ -12,8 +12,14 @@ declare(strict_types=1);
 namespace Swoole\Tests\Unit\Kafka;
 
 use Swoole\Kafka\Broker;
+use Swoole\Kafka\Client\ClientInterface;
 use Swoole\Kafka\Consumer\ConsumerConfig;
 use Swoole\Kafka\Consumer\OffsetManager;
+use Swoole\Kafka\Exception\KafkaErrorException;
+use Swoole\Kafka\Protocol\ErrorCode;
+use Swoole\Kafka\Protocol\OffsetCommit\OffsetCommitResponse;
+use Swoole\Kafka\Protocol\OffsetCommit\OffsetCommitResponsePartition;
+use Swoole\Kafka\Protocol\OffsetCommit\OffsetCommitResponseTopic;
 use Swoole\Tests\TestCase;
 
 /**
@@ -69,6 +75,56 @@ class OffsetManagerTest extends TestCase
 
         $this->expectException(\RuntimeException::class);
         $manager->ackOffset(0, 0);
+    }
+
+    public function testCommitRetriesTransientErrorsBeforeSucceeding(): void
+    {
+        $client = $this->createMock(ClientInterface::class);
+        $client->expects($this->exactly(2))->method('sendRecv')->willReturnOnConsecutiveCalls(
+            $this->commitResponse(ErrorCode::COORDINATOR_LOAD_IN_PROGRESS),
+            $this->commitResponse(ErrorCode::NONE)
+        );
+        $manager = $this->networkManager($client);
+        $manager->saveOffsets(0, 1);
+        $this->addToAssertionCount(1);
+    }
+
+    public function testCommitThrowsAfterTransientRetriesAreExhausted(): void
+    {
+        $client = $this->createMock(ClientInterface::class);
+        $client->expects($this->exactly(2))->method('sendRecv')->willReturn($this->commitResponse(ErrorCode::COORDINATOR_LOAD_IN_PROGRESS));
+        $manager = $this->networkManager($client);
+
+        try {
+            $manager->saveOffsets(0, 1);
+            $this->fail('an exhausted commit must not return as though it succeeded');
+        } catch (KafkaErrorException $exception) {
+            $this->assertSame(ErrorCode::COORDINATOR_LOAD_IN_PROGRESS, $exception->getCode());
+        }
+    }
+
+    private function networkManager(ClientInterface $client): OffsetManager
+    {
+        $broker = $this->createMock(Broker::class);
+        $broker->method('getClientByBrokerId')->with(1)->willReturn($client);
+        $broker->method('getConfig')->willReturn((new ConsumerConfig())->setGroupRetrySleep(0));
+        $manager = new OffsetManager($broker, 1, 'topic', [0], 'group', null, 'member', 1);
+        foreach (['offsets', 'commitOffsets'] as $name) {
+            $property = new \ReflectionProperty(OffsetManager::class, $name);
+            $property->setAccessible(true);
+            $property->setValue($manager, [0 => 0]);
+        }
+
+        return $manager;
+    }
+
+    private function commitResponse(int $errorCode): OffsetCommitResponse
+    {
+        return (new OffsetCommitResponse())->setTopics([
+            (new OffsetCommitResponseTopic())->setName('topic')->setPartitions([
+                (new OffsetCommitResponsePartition())->setPartitionIndex(0)->setErrorCode($errorCode),
+            ]),
+        ]);
     }
 
     private function manager(int $offset): OffsetManager
