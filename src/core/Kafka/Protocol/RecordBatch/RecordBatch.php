@@ -23,6 +23,7 @@ use Swoole\Kafka\Protocol\Type\Int64;
 use Swoole\Kafka\Protocol\Type\Int8;
 use Swoole\Kafka\Protocol\Type\String32;
 use Swoole\Kafka\Util\LZ4;
+use Swoole\Kafka\Util\Snappy;
 
 class RecordBatch extends AbstractStruct
 {
@@ -91,6 +92,18 @@ class RecordBatch extends AbstractStruct
      */
     protected $records = [];
 
+    /**
+     * Offset after the last complete batch, including control records and compacted gaps.
+     *
+     * @var int|null
+     */
+    protected $nextOffset;
+
+    /**
+     * @var bool
+     */
+    protected $truncated = false;
+
     public function __construct()
     {
         $this->attributes = new Attributes();
@@ -117,21 +130,17 @@ class RecordBatch extends AbstractStruct
             $data .= Int32::pack(\count($this->records));
             switch ($compression) {
                 case Compression::GZIP:
-                    $data .= gzencode($unCompressionContent);
+                    $compressed = gzencode($unCompressionContent);
                     break;
                 case Compression::SNAPPY:
-                    if (\function_exists('snappy_compress')) {
-                        $data .= snappy_compress($unCompressionContent);
-                    } else {
-                        throw new \RuntimeException('Please install and enable snappy extension first: https://github.com/kjdev/php-ext-snappy');
-                    }
+                    $compressed = Snappy::compress($unCompressionContent);
                     break;
                 case Compression::LZ4:
-                    $data .= LZ4::compress($unCompressionContent);
+                    $compressed = LZ4::compress($unCompressionContent);
                     break;
                 case Compression::ZSTD:
                     if (\function_exists('zstd_compress')) {
-                        $data .= zstd_compress($unCompressionContent);
+                        $compressed = zstd_compress($unCompressionContent);
                     } else {
                         throw new \RuntimeException('Please install and enable zstd extension first: https://github.com/kjdev/php-ext-zstd');
                     }
@@ -139,6 +148,10 @@ class RecordBatch extends AbstractStruct
                 default:
                     throw new UnsupportedCompressionException(sprintf('Unsupport compression %s', $compression));
             }
+            if (!\is_string($compressed)) {
+                throw new \RuntimeException(sprintf('Could not compress record batch with compression %d', $compression));
+            }
+            $data .= $compressed;
         }
 
         $result = '';
@@ -154,14 +167,16 @@ class RecordBatch extends AbstractStruct
 
     public function unpack(string $data, ?int &$size = null, int $apiVersion = 0): void
     {
-        $length = Int32::unpack($data, $tmpSize);
-        $size   = $tmpSize;
+        $this->records    = [];
+        $this->nextOffset = null;
+        $this->truncated  = false;
+        $length           = Int32::unpack($data, $tmpSize);
+        $size             = $tmpSize;
         if ($length <= 0) {
             return;
         }
         $size += $length;
-        $payload       = substr($data, $tmpSize, $length);
-        $this->records = [];
+        $payload = substr($data, $tmpSize, $length);
         // A fetch can return several batches. The CRC covers one batch, not the batches that follow it.
         while ($payload !== '') {
             $records = $this->unpackBatch($payload);
@@ -339,6 +354,16 @@ class RecordBatch extends AbstractStruct
         return $this->records;
     }
 
+    public function getNextOffset(): ?int
+    {
+        return $this->nextOffset;
+    }
+
+    public function isTruncated(): bool
+    {
+        return $this->truncated;
+    }
+
     /**
      * @param Record[] $records
      */
@@ -354,19 +379,34 @@ class RecordBatch extends AbstractStruct
      */
     private function unpackBatch(string &$payload): array
     {
-        $this->baseOffset = Int64::unpack($payload, $tmpSize);
-        $payload          = substr($payload, $tmpSize);
+        // A broker may cut the final batch at maxBytes. A partial header or body discards only
+        // that tail; complete batches before it remain valid and must retain their own offsets.
+        if (\strlen($payload) < 12) {
+            $this->truncated = true;
+            $payload         = '';
 
-        $this->batchLength = Int32::unpack($payload, $tmpSize);
-        $payload           = substr($payload, $tmpSize);
+            return [];
+        }
+        $baseOffset  = Int64::unpack($payload, $tmpSize);
+        $payload     = substr($payload, $tmpSize);
+        $batchLength = Int32::unpack($payload, $tmpSize);
+        $payload     = substr($payload, $tmpSize);
 
         // batchLength counts the bytes after itself. The CRC covers the bytes after the CRC field.
-        $crcLength = $this->batchLength - 9;
-        if ($crcLength < 0 || \strlen($payload) < 9 + $crcLength) {
-            throw new CRC32Exception('truncated record batch');
+        $crcLength = $batchLength - 9;
+        if ($crcLength < 0) {
+            throw new CRC32Exception(sprintf('Invalid record batch length %d', $batchLength));
         }
-        $batch   = substr($payload, 0, 9 + $crcLength);
-        $payload = substr($payload, 9 + $crcLength);
+        if (\strlen($payload) < 9 + $crcLength) {
+            $this->truncated = true;
+            $payload         = '';
+
+            return [];
+        }
+        $this->baseOffset  = $baseOffset;
+        $this->batchLength = $batchLength;
+        $batch             = substr($payload, 0, 9 + $crcLength);
+        $payload           = substr($payload, 9 + $crcLength);
 
         $this->partitionLeaderEpoch = Int32::unpack($batch, $tmpSize);
         $batch                      = substr($batch, $tmpSize);
@@ -412,11 +452,7 @@ class RecordBatch extends AbstractStruct
                     $data = gzdecode($data);
                     break;
                 case Compression::SNAPPY:
-                    if (\function_exists('snappy_uncompress')) {
-                        $data = snappy_uncompress($data);
-                    } else {
-                        throw new \RuntimeException('Please install and enable snappy extension first: https://github.com/kjdev/php-ext-snappy');
-                    }
+                    $data = Snappy::uncompress($data);
                     break;
                 case Compression::LZ4:
                     if (\function_exists('lz4_uncompress')) {
@@ -436,6 +472,25 @@ class RecordBatch extends AbstractStruct
                     throw new UnsupportedCompressionException(sprintf('Unsupport compression %s', $compression));
             }
         }
-        return ArrayInt32::unpack($lengthBin . $data, $tmpSize, Record::class) ?? [];
+        if (!\is_string($data)) {
+            // A failed codec must never turn into a list of empty Record objects.
+            throw new \RuntimeException(sprintf('Could not decompress record batch with compression %d', $compression));
+        }
+        $records = ArrayInt32::unpack($lengthBin . $data, $tmpSize, Record::class) ?? [];
+
+        $nextOffset = $baseOffset + $this->lastOffsetDelta + 1;
+        if ($this->nextOffset === null || $nextOffset > $this->nextOffset) {
+            $this->nextOffset = $nextOffset;
+        }
+        // Control markers advance the fetch position but are not application messages. Filter
+        // them here because the next batch overwrites the shared attributes property.
+        if ($this->attributes->getIsControlBatch()) {
+            return [];
+        }
+        foreach ($records as $record) {
+            $record->setOffset($baseOffset + $record->getOffsetDelta());
+        }
+
+        return $records;
     }
 }

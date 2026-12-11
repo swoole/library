@@ -118,58 +118,41 @@ class StreamSocket implements SocketInterface
 
     public function send(string $data, ?float $timeout = null): int
     {
-        // fwrite to a socket may be partial, so loop until we
-        // are done with the entire buffer
         $failedAttempts = 0;
         $bytesWritten   = 0;
-
-        $bytesToWrite = \strlen($data);
+        $bytesToWrite   = \strlen($data);
+        $beginTime      = microtime(true);
 
         if ($timeout === null) {
             $timeout = $this->config->getSendTimeout();
         }
         while ($bytesWritten < $bytesToWrite) {
-            // wait for stream to become available for writing
-            $writable = $this->select([$this->socket], $timeout, false);
-
-            if ($writable === false) {
+            $leftTime = $this->getRemainingTimeout($timeout, $beginTime);
+            if ($leftTime >= 0 && $leftTime <= 0) {
                 $this->close();
-                throw new SocketException('Could not write ' . $bytesToWrite . ' bytes to stream');
+                throw new SocketException('Timed out writing ' . $bytesToWrite . ' bytes to stream after writing ' . $bytesWritten . ' bytes');
             }
 
-            if ($writable === 0) {
-                $res = $this->getMetaData();
+            // Both waiting and writing share one total deadline across all partial writes.
+            $writable = $this->select([$this->socket], $leftTime, false);
+            if ($writable === false || $writable === 0) {
                 $this->close();
-                if (!empty($res['timed_out'])) {
-                    throw new SocketException('Timed out writing ' . $bytesToWrite . ' bytes to stream after writing ' . $bytesWritten . ' bytes');
-                }
-
-                throw new SocketException('Could not write ' . $bytesToWrite . ' bytes to stream');
+                throw new SocketException('Timed out writing ' . $bytesToWrite . ' bytes to stream after writing ' . $bytesWritten . ' bytes');
             }
 
-            if ($bytesToWrite - $bytesWritten > self::MAX_WRITE_BUFFER) {
-                // write max buffer size
-                $wrote = fwrite($this->socket, substr($data, $bytesWritten, self::MAX_WRITE_BUFFER));
-            } else {
-                // write remaining buffer bytes to stream
-                $wrote = fwrite($this->socket, substr($data, $bytesWritten));
-            }
-
+            $wrote = fwrite($this->socket, substr($data, $bytesWritten, self::MAX_WRITE_BUFFER));
             if ($wrote === false) {
                 $this->close();
-                throw new SocketException('Could not write ' . \strlen($data) . ' bytes to stream, completed writing only ' . $bytesWritten . ' bytes');
+                throw new SocketException('Could not write ' . $bytesToWrite . ' bytes to stream, completed writing only ' . $bytesWritten . ' bytes');
             }
 
             if ($wrote === 0) {
-                // Increment the number of times we have failed
                 $failedAttempts++;
-
                 if ($failedAttempts > $this->config->getMaxWriteAttempts()) {
                     $this->close();
-                    throw new SocketException('After ' . $failedAttempts . ' attempts could not write ' . \strlen($data) . ' bytes to stream, completed writing only ' . $bytesWritten . ' bytes');
+                    throw new SocketException('After ' . $failedAttempts . ' attempts could not write ' . $bytesToWrite . ' bytes to stream, completed writing only ' . $bytesWritten . ' bytes');
                 }
             } else {
-                // If we wrote something, reset our failed attempt counter
                 $failedAttempts = 0;
             }
 
@@ -181,53 +164,43 @@ class StreamSocket implements SocketInterface
 
     public function recv(int $length, ?float $timeout = null): string
     {
-        if ($length > self::READ_MAX_LENGTH) {
-            throw new SocketException(sprintf('Invalid length %d given, it should be lesser than or equals to %d', $length, self::READ_MAX_LENGTH));
+        $maxFrameLength = $this->config->getMaxFrameLength();
+        if ($length > $maxFrameLength) {
+            throw new SocketException(sprintf('Invalid length %d given, it should be lesser than or equals to %d', $length, $maxFrameLength));
         }
-
+        if ($length === 0) {
+            return '';
+        }
         if ($timeout === null) {
             $timeout = $this->config->getRecvTimeout();
         }
         Trace::log(sprintf('socket recv %s len=%d timeout=%s', $this->getURI(), $length, $timeout));
-        $readable = $this->select([$this->socket], $timeout);
-        Trace::log(sprintf('socket recv selected %s len=%d readable=%s', $this->getURI(), $length, $readable === false ? 'false' : (string) $readable));
 
-        if ($readable === false) {
-            $this->close();
-            throw new SocketException(sprintf('Could not read %d bytes from stream (not readable)', $length));
-        }
-
-        if ($readable === 0) { // select timeout
-            $res = $this->getMetaData();
-            $this->close();
-
-            if (!empty($res['timed_out'])) {
-                throw new SocketException(sprintf('Timed out reading %d bytes from stream', $length));
+        $beginTime      = microtime(true);
+        $remainingBytes = $length;
+        $data           = '';
+        while ($remainingBytes > 0) {
+            $leftTime = $this->getRemainingTimeout($timeout, $beginTime);
+            if ($leftTime >= 0 && $leftTime <= 0) {
+                $this->close();
+                throw new SocketException(sprintf('Timed out while reading %d bytes from stream, %d bytes are still needed', $length, $remainingBytes));
             }
 
-            throw new SocketException(sprintf('Could not read %d bytes from stream (not readable)', $length));
-        }
+            // A blocking fread() must always be preceded by select(), including after a short
+            // read; otherwise a trickling peer can keep the operation alive past its deadline.
+            $readable = $this->select([$this->socket], $leftTime);
+            if ($readable === false || $readable === 0) {
+                $this->close();
+                throw new SocketException(sprintf('Timed out while reading %d bytes from stream, %d bytes are still needed', $length, $remainingBytes));
+            }
 
-        $remainingBytes = $length;
-        $data           = $chunk = '';
-
-        while ($remainingBytes > 0) {
             $chunk = fread($this->socket, $remainingBytes);
-
-            if ($chunk === false || \strlen($chunk) === 0) {
-                // Zero bytes because of EOF?
+            if ($chunk === false || $chunk === '') {
                 if (feof($this->socket)) {
                     $this->close();
                     throw new SocketException(sprintf('Unexpected EOF while reading %d bytes from stream (no data)', $length));
                 }
-                // Otherwise wait for bytes
-                $readable = $this->select([$this->socket], $timeout);
-                if ($readable !== 1) {
-                    $this->close();
-                    throw new SocketException(sprintf('Timed out while reading %d bytes from stream, %d bytes are still needed', $length, $remainingBytes));
-                }
-
-                continue; // attempt another read
+                continue;
             }
 
             $data .= $chunk;
@@ -242,13 +215,13 @@ class StreamSocket implements SocketInterface
      */
     protected function select(array $sockets, float $timeout, bool $isRead = true)
     {
-        $null    = [];
-        $seconds = (int) $timeout;
-
-        if ($seconds < 0) {
+        $null = [];
+        if ($timeout < 0) {
             $seconds = $microSeconds = null;
         } else {
-            $microSeconds = max((int) $seconds * 100000, 1);
+            // Preserve the fractional part: stream_select() expects seconds and microseconds.
+            $seconds      = (int) $timeout;
+            $microSeconds = (int) (($timeout - $seconds) * 1000000);
         }
 
         if ($isRead) {
@@ -256,11 +229,6 @@ class StreamSocket implements SocketInterface
         }
 
         return stream_select($null, $sockets, $null, $seconds, $microSeconds);
-    }
-
-    protected function getMetaData(): array
-    {
-        return stream_get_meta_data($this->socket);
     }
 
     /**
@@ -281,6 +249,13 @@ class StreamSocket implements SocketInterface
             $protocol = 'ssl';
         }
 
-        return sprintf('%s://%s:%s', $protocol, $this->host, $this->port);
+        $host = str_contains($this->host, ':') && !str_starts_with($this->host, '[') ? "[{$this->host}]" : $this->host;
+
+        return sprintf('%s://%s:%s', $protocol, $host, $this->port);
+    }
+
+    private function getRemainingTimeout(float $timeout, float $beginTime): float
+    {
+        return $timeout < 0 ? -1 : $timeout - (microtime(true) - $beginTime);
     }
 }

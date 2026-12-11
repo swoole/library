@@ -15,6 +15,8 @@ use Swoole\Coroutine;
 use Swoole\Kafka\Client\ClientInterface;
 use Swoole\Kafka\Client\SwooleClient;
 use Swoole\Kafka\Client\SyncClient;
+use Swoole\Kafka\Exception\ConnectionException;
+use Swoole\Kafka\Exception\SocketException;
 use Swoole\Kafka\Protocol\AbstractRequest;
 use Swoole\Kafka\Protocol\AbstractResponse;
 use Swoole\Kafka\Protocol\ErrorCode;
@@ -79,9 +81,7 @@ class KafkaUtil
                 // The coordinator or the socket may be the one that failed. Open a new connection before the next attempt.
                 $client->close();
                 $client->connect();
-                if ($sleep > 0) {
-                    usleep((int) ($sleep * 1000000));
-                }
+                self::sleep($sleep);
 
                 return self::retry($client, $request, $retry - 1, $sleep, $callbacks);
             }
@@ -103,5 +103,31 @@ class KafkaUtil
     public static function inSwooleCoroutine(): bool
     {
         return Coroutine::getCid() !== -1;
+    }
+
+    /**
+     * A connection failure, a closed socket or a read timeout: the target broker or coordinator
+     * may be unreachable.
+     *
+     * These failures carry no Kafka error code, so ErrorCode::canRetry() cannot detect them.
+     * Callers must invalidate cached broker/leader routes and retry with backoff.
+     */
+    public static function isTransportError(\Throwable $e): bool
+    {
+        return $e instanceof ConnectionException
+            || $e instanceof SocketException
+            || ($e instanceof \RuntimeException && $e->getMessage() === 'Recv data timeout');
+    }
+
+    public static function sleep(float $seconds): void
+    {
+        if ($seconds <= 0) {
+            return;
+        }
+        if (self::inSwooleCoroutine()) {
+            Coroutine::sleep($seconds);
+        } else {
+            usleep((int) ($seconds * 1000000));
+        }
     }
 }

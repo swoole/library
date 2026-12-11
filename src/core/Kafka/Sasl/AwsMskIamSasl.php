@@ -79,7 +79,7 @@ class AwsMskIamSasl extends AbstractSasl
      */
     private function credentials(array $config): CredentialsInterface
     {
-        if (!empty($config['key']) && !empty($config['secret'])) {
+        if (isset($config['key'], $config['secret']) && $config['key'] !== '' && $config['secret'] !== '') {
             return new Credentials($config['key'], $config['secret'], $config['token'] ?? null);
         }
         $provider = CredentialProvider::defaultProvider();
