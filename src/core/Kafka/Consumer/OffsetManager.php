@@ -70,12 +70,26 @@ class OffsetManager
      *
      * @var int[]
      */
-    private $offsets;
+    private $offsets = [];
+
+    /**
+     * Next offset after the acknowledged prefix of delivered records for each partition.
+     *
+     * @var int[]
+     */
+    private $commitOffsets = [];
+
+    /**
+     * Delivered records waiting for acknowledgment, keyed by partition and stored in fetch order.
+     *
+     * @var array<int, array<int, array{offset: int, acknowledged: bool}>>
+     */
+    private $deliveredOffsets = [];
 
     /**
      * @var string[]
      */
-    private $metadatas;
+    private $metadatas = [];
 
     /**
      * @var int
@@ -122,8 +136,10 @@ class OffsetManager
                 }
             }
         }
-        $this->offsets   = $offsets;
-        $this->metadatas = $metadatas;
+        $this->offsets          = $offsets;
+        $this->commitOffsets    = $offsets;
+        $this->deliveredOffsets = [];
+        $this->metadatas        = $metadatas;
         if ($missing !== []) {
             $this->updateListOffsets($missing, $retry);
         }
@@ -164,7 +180,10 @@ class OffsetManager
             $response = KafkaUtil::retry($client, $request, $retry, 0);
             foreach ($response->getTopics() as $topic) {
                 foreach ($topic->getPartitions() as $partition) {
-                    $this->offsets[$partition->getPartitionIndex()] = $partition->getOffset();
+                    $partitionIndex                           = $partition->getPartitionIndex();
+                    $this->offsets[$partitionIndex]           = $partition->getOffset();
+                    $this->commitOffsets[$partitionIndex]     = $partition->getOffset();
+                    $this->deliveredOffsets[$partitionIndex]  = [];
                 }
             }
         }
@@ -215,6 +234,65 @@ class OffsetManager
         return $this->offsets[$partition];
     }
 
+    public function getCommitOffset(int $partition): int
+    {
+        if (!isset($this->commitOffsets[$partition])) {
+            throw new \RuntimeException(sprintf('Partition %s does not exists', $partition));
+        }
+
+        return $this->commitOffsets[$partition];
+    }
+
+    public function advanceFetchOffset(int $partition, int $nextOffset): void
+    {
+        // Complete batches may contain control records or compacted gaps, so their next offset
+        // advances the fetch position without acknowledging any application message.
+        $this->offsets[$partition] = max($this->getFetchOffset($partition), $nextOffset);
+    }
+
+    public function trackConsumedOffset(int $partition, int $offset): void
+    {
+        $commitOffset = $this->getCommitOffset($partition);
+        if ($offset < $commitOffset) {
+            return;
+        }
+        foreach ($this->deliveredOffsets[$partition] ?? [] as $delivered) {
+            if ($delivered['offset'] === $offset) {
+                return;
+            }
+        }
+        $this->deliveredOffsets[$partition][] = ['offset' => $offset, 'acknowledged' => false];
+    }
+
+    public function ackOffset(int $partition, int $offset): int
+    {
+        $commitOffset = $this->getCommitOffset($partition);
+        if ($offset < $commitOffset) {
+            return $commitOffset;
+        }
+
+        $found = false;
+        foreach ($this->deliveredOffsets[$partition] ?? [] as $index => $delivered) {
+            if ($delivered['offset'] === $offset) {
+                $this->deliveredOffsets[$partition][$index]['acknowledged'] = true;
+                $found                                                      = true;
+                break;
+            }
+        }
+        if (!$found) {
+            throw new \RuntimeException(sprintf('Offset %d has not been consumed from partition %d', $offset, $partition));
+        }
+
+        // Commit only the acknowledged prefix. Out-of-order completion must not skip an earlier
+        // record, and offset gaps do not require numeric offset + 1 contiguity.
+        while (($this->deliveredOffsets[$partition][0]['acknowledged'] ?? false) === true) {
+            $next                            = array_shift($this->deliveredOffsets[$partition]);
+            $this->commitOffsets[$partition] = $next['offset'] + 1;
+        }
+
+        return $this->commitOffsets[$partition];
+    }
+
     public function addFetchOffset(int $partition, int $offset = 1): void
     {
         if (!isset($this->offsets[$partition])) {
@@ -234,9 +312,9 @@ class OffsetManager
         $request->setTopics([$topic]);
 
         $timestamp = (int) (microtime(true) * 1000);
-        $offset    = $this->getFetchOffset($partition);
+        $offset    = $this->getCommitOffset($partition);
         $topic->setPartitions([
-            (new OffsetCommitRequestPartition())->setPartitionIndex($partition)->setCommittedOffset($offset)->setCommitTimestamp($timestamp)->setCommittedMetadata($this->metadatas[$partition]),
+            (new OffsetCommitRequestPartition())->setPartitionIndex($partition)->setCommittedOffset($offset)->setCommitTimestamp($timestamp)->setCommittedMetadata($this->metadatas[$partition] ?? ''),
         ]);
 
         $broker = $this->broker;

@@ -122,6 +122,15 @@ class SocketTest extends TestCase
         }
     }
 
+    public function testStreamFrameLimitIsConfigurable(): void
+    {
+        $socket = new StreamSocket('127.0.0.1', 1, (new CommonConfig())->setMaxFrameLength(4));
+
+        $this->expectException(SocketException::class);
+        $this->expectExceptionMessage('Invalid length 5 given');
+        $socket->recv(5);
+    }
+
     private function setCoroutineClient(SwooleSocket $socket, ShortWriteClient $client): void
     {
         $property = new \ReflectionProperty(SwooleSocket::class, 'socket');

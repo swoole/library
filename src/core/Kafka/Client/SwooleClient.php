@@ -223,7 +223,7 @@ class SwooleClient extends SyncClient
                         break;
                     }
                     $length = Int32::unpack($data);
-                    if ($length < 0 || $length > SwooleSocket::READ_MAX_LENGTH) {
+                    if ($length < 0 || $length > $client->getConfig()->getMaxFrameLength()) {
                         $failure = new SocketException(sprintf('Invalid response length %d', $length));
                         break;
                     }

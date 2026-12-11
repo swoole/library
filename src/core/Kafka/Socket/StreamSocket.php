@@ -164,8 +164,9 @@ class StreamSocket implements SocketInterface
 
     public function recv(int $length, ?float $timeout = null): string
     {
-        if ($length > self::READ_MAX_LENGTH) {
-            throw new SocketException(sprintf('Invalid length %d given, it should be lesser than or equals to %d', $length, self::READ_MAX_LENGTH));
+        $maxFrameLength = $this->config->getMaxFrameLength();
+        if ($length > $maxFrameLength) {
+            throw new SocketException(sprintf('Invalid length %d given, it should be lesser than or equals to %d', $length, $maxFrameLength));
         }
         if ($length === 0) {
             return '';

@@ -243,7 +243,7 @@ class SyncClient implements ClientInterface
             throw new SocketException('Connection closed while reading the response length');
         }
         $length = Int32::unpack($data);
-        if ($length < 0 || $length > StreamSocket::READ_MAX_LENGTH) {
+        if ($length < 0 || $length > $this->getConfig()->getMaxFrameLength()) {
             $this->close();
             throw new SocketException(sprintf('Invalid response length %d', $length));
         }

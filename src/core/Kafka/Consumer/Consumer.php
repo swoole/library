@@ -305,15 +305,35 @@ class Consumer
         if ($this->messages === []) {
             $this->fetchMessages();
         }
-        return array_shift($this->messages);
+        $message = array_shift($this->messages);
+        if ($message !== null) {
+            $offset = $message->getOffset();
+            if ($offset === null) {
+                throw new \RuntimeException('A consumed record is missing its absolute offset');
+            }
+            $this->getOffsetManager($message->getTopic())->trackConsumedOffset($message->getPartition(), $offset);
+        }
+
+        return $message;
     }
 
     public function ack(ConsumeMessage $message): void
     {
+        if ($message->getConsumer() !== $this) {
+            throw new \InvalidArgumentException('Cannot acknowledge a message issued by another consumer');
+        }
+        $offset = $message->getOffset();
+        if ($offset === null) {
+            throw new \InvalidArgumentException('Cannot acknowledge a message without its absolute offset');
+        }
+
         $offsetManager = $this->getOffsetManager($message->getTopic());
         $partition     = $message->getPartition();
-        $offsetManager->addFetchOffset($partition);
-        $offsetManager->saveOffsets($partition, $this->config->getOffsetRetry());
+        $offsetManager->ackOffset($partition, $offset);
+        if ($this->config->getGroupId() !== '') {
+            $offsetManager->saveOffsets($partition, $this->config->getOffsetRetry());
+        }
+        // Manual assignment without a group has no coordinator: ack advances local progress only.
     }
 
     public function getConfig(): ConsumerConfig
@@ -400,10 +420,13 @@ class Consumer
         if (!$currentList) {
             return;
         }
+        $requestedOffsets = [];
         foreach ($currentList as $topic => $partitions) {
+            $topic           = (string) $topic;
             $fetchPartitions = [];
             foreach ($partitions as $partition) {
-                $fetchPartitions[] = (new FetchPartition())->setPartitionIndex($partition)->setFetchOffset($this->getOffsetManager($topic)->getFetchOffset($partition))->setMaxBytes($config->getMaxBytes());
+                $requestedOffsets[$topic][$partition] = $this->getOffsetManager($topic)->getFetchOffset($partition);
+                $fetchPartitions[]                    = (new FetchPartition())->setPartitionIndex($partition)->setFetchOffset($requestedOffsets[$topic][$partition])->setMaxBytes($config->getMaxBytes());
             }
             $topics[] = (new FetchableTopic())->setName($topic)->setFetchPartitions($fetchPartitions);
         }
@@ -421,14 +444,19 @@ class Consumer
                 ErrorCode::check($errorCode);
         }
 
-        $messages = [];
+        $messages     = [];
+        $madeProgress = false;
+        $truncated    = false;
         foreach ($response->getTopics() as $topic) {
+            $topicName            = $topic->getName();
+            $offsetManager        = $this->getOffsetManager($topicName);
             $needUpdatePartitions = [];
             foreach ($topic->getPartitions() as $partition) {
-                $errorCode = $partition->getErrorCode();
+                $partitionIndex = $partition->getPartitionIndex();
+                $errorCode      = $partition->getErrorCode();
                 switch ($errorCode) {
                     case ErrorCode::OFFSET_OUT_OF_RANGE:
-                        $needUpdatePartitions[] = $partition->getPartitionIndex();
+                        $needUpdatePartitions[] = $partitionIndex;
                         break;
                     case ErrorCode::UNKNOWN_TOPIC_OR_PARTITION:
                     case ErrorCode::LEADER_NOT_AVAILABLE:
@@ -444,15 +472,34 @@ class Consumer
                         return;
                     default:
                         ErrorCode::check($errorCode);
-                        foreach ($partition->getRecords()->getRecords() as $record) {
-                            $messages[] = new ConsumeMessage($this, $topic->getName(), $partition->getPartitionIndex(), $record->getKey(), $record->getValue(), $record->getHeaders());
+                        $recordBatch = $partition->getRecords();
+                        $requested   = $requestedOffsets[$topicName][$partitionIndex] ?? $offsetManager->getFetchOffset($partitionIndex);
+                        $nextOffset  = $recordBatch->getNextOffset();
+                        if ($nextOffset !== null) {
+                            $offsetManager->advanceFetchOffset($partitionIndex, $nextOffset);
+                            $madeProgress = $madeProgress || $nextOffset > $requested;
+                        }
+                        $truncated = $truncated || $recordBatch->isTruncated();
+                        foreach ($recordBatch->getRecords() as $record) {
+                            $recordOffset = $record->getOffset();
+                            if ($recordOffset === null) {
+                                throw new \RuntimeException('A fetched record is missing its absolute offset');
+                            }
+                            // Brokers return the whole batch when the requested offset falls in
+                            // its middle. Deliver only records at or after the request snapshot.
+                            if ($recordOffset < $requested) {
+                                continue;
+                            }
+                            $messages[] = new ConsumeMessage($this, $topicName, $partitionIndex, $record->getKey(), $record->getValue(), $record->getHeaders(), $recordOffset);
                         }
                 }
             }
             if ($needUpdatePartitions) {
-                $offsetManager = $this->getOffsetManager($topic->getName());
                 $offsetManager->updateListOffsets($needUpdatePartitions);
             }
+        }
+        if (!$madeProgress && $truncated && $messages === []) {
+            throw new \RuntimeException('Fetch made no progress because every batch was truncated; increase maxBytes or maxFrameLength');
         }
         $this->messages = $messages;
         if (empty($messages)) {
