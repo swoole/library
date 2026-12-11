@@ -34,6 +34,18 @@ class StickyAssignor extends AbstractPartitionAssignor
     private $partitionMovements;
 
     /**
+     * Last assignment received by this member, or null before its first completed SyncGroup.
+     *
+     * @var TopicPartition[]|null
+     */
+    private $memberAssignment;
+
+    /**
+     * @var int|null
+     */
+    private $memberGeneration;
+
+    /**
      * @param MetadataResponseTopic[] $topicMetadatas
      * @param JoinGroupResponseMember[] $groupMembers
      *
@@ -76,6 +88,30 @@ class StickyAssignor extends AbstractPartitionAssignor
     }
 
     /**
+     * @param string[] $topics
+     */
+    public function subscriptionUserData(array $topics): string
+    {
+        if ($this->memberAssignment === null) {
+            return '';
+        }
+
+        return (new StickyAssignorUserData())->setPartitions($this->memberAssignment)->setGeneration($this->memberGeneration)->pack(1);
+    }
+
+    public function onAssignment(ConsumerGroupMemberAssignment $assignment, int $generation): void
+    {
+        $partitions = [];
+        foreach ($assignment->getTopics() as $topic) {
+            foreach ($topic->getPartitions() as $partition) {
+                $partitions[] = new TopicPartition($topic->getTopicName(), $partition);
+            }
+        }
+        $this->memberAssignment = $partitions;
+        $this->memberGeneration = $generation;
+    }
+
+    /**
      * @param MetadataResponseTopic[] $topicMetadatas
      */
     private function getAllTopics(array $topicMetadatas): array
@@ -103,6 +139,7 @@ class StickyAssignor extends AbstractPartitionAssignor
         $membersWithOldGeneration  = $membersOfCurrentHighestGeneration = [];
         $maxGeneration             = self::DEFAULT_GENERATION;
         $compareTopics             = null;
+        $subscriptionsEqual        = true;
         foreach ($groupMembers as $groupMember) {
             $memberId                    = $groupMember->getMemberId();
             $consumerGroupMemberMetadata = new ConsumerGroupMemberMetadata();
@@ -124,7 +161,8 @@ class StickyAssignor extends AbstractPartitionAssignor
             if ($compareTopics === null) {
                 $compareTopics = $topics;
             } elseif ($compareTopics !== $topics) {
-                return false;
+                // General assignment still needs complete member/topic maps for every member.
+                $subscriptionsEqual = false;
             }
 
             $ownedPartitions = [];
@@ -153,7 +191,7 @@ class StickyAssignor extends AbstractPartitionAssignor
             $consumerToOwnedPartitions[$consumer] = [];
         }
 
-        return true;
+        return $subscriptionsEqual;
     }
 
     /**
@@ -173,6 +211,10 @@ class StickyAssignor extends AbstractPartitionAssignor
         $maxQuota          = (int) ceil($unassignedPartitionsCount / $numberOfConsumers);
 
         $assignment = [];
+        foreach ($memberTopics as $consumer => $_) {
+            // Empty members must still receive a SyncGroup entry and be countable below.
+            $assignment[$consumer] = [];
+        }
 
         // Reassign as many previously owned partitions as possible
         foreach ($consumerToOwnedPartitions as $consumer => $ownedPartitions) {
@@ -316,15 +358,15 @@ class StickyAssignor extends AbstractPartitionAssignor
         $unassignedPartitions = $sortedPartitions;
         $revocationRequired   = false;
         foreach ($currentAssignment as $key => &$entry) {
-            if (isset($partitions[$key])) {
+            if (isset($consumer2AllPotentialPartitions[$key])) {
                 // otherwise (the consumer still exists)
                 foreach ($entry as $key2 => $partition) {
                     if (!isset($partition2AllPotentialConsumers[$partition])) {
                         // if this topic partition of this consumer no longer exists remove it from currentAssignment of the consumer
                         unset($entry[$key2], $currentPartitionConsumer[$partition]);
-                    } elseif (\in_array($partition->getTopic(), $memberTopics[$key])) {
-                        // if this partition cannot remain assigned to its current consumer because the consumer is no longer subscribed to its topic remove it from currentAssignment of the consumer
-                        unset($entry[$key2]);
+                    } elseif (!\in_array($partition->getTopic(), $memberTopics[$key], true)) {
+                        // The consumer no longer subscribes to this partition's topic.
+                        unset($entry[$key2], $currentPartitionConsumer[$partition]);
                         $revocationRequired = true;
                     } else {
                         // otherwise, remove the topic partition from those that need to be assigned only if its current consumer is still subscribed to its topic (because it is already assigned and we would want to preserve that assignment as much as possible)
@@ -405,7 +447,7 @@ class StickyAssignor extends AbstractPartitionAssignor
 
         // create a deep copy of the current assignment so we can revert to it if we do not get a more balanced assignment later
         $preBalanceAssignment         = $currentAssignment;
-        $preBalancePartitionConsumers = $currentPartitionConsumer;
+        $preBalancePartitionConsumers = clone $currentPartitionConsumer;
 
         // if we don't already need to revoke something due to subscription changes, first try to balance by only moving newly added partitions
         if (!$revocationRequired) {
@@ -417,7 +459,7 @@ class StickyAssignor extends AbstractPartitionAssignor
         // if we are not preserving existing assignments and we have made changes to the current assignment make sure we are getting a more balanced assignment; otherwise, revert to previous assignment
         if (!$initializing && $reassignmentPerformed && $this->getBalanceScore($currentAssignment) >= $this->getBalanceScore($preBalanceAssignment)) {
             $currentAssignment        = $preBalanceAssignment;
-            $currentPartitionConsumer = [];
+            $currentPartitionConsumer = new ObjectKeyArray();
             foreach ($preBalancePartitionConsumers as $key => $value) {
                 $currentPartitionConsumer[$key] = $value;
             }
@@ -451,40 +493,36 @@ class StickyAssignor extends AbstractPartitionAssignor
             if ($data !== '') {
                 $memberData->unpack($data);
             }
-            $generation = $memberData->getGeneration();
+            $generation = $memberData->getGeneration() ?? self::DEFAULT_GENERATION;
             foreach ($memberData->getPartitions() as $partition) {
-                if (isset($sortedPartitionConsumersByGeneration[$partition])) {
-                    $consumers = $sortedPartitionConsumersByGeneration[$partition];
-                    if ($generation !== null && isset($consumers[$generation])) {
-                        // same partition is assigned to two consumers during the same rebalance. log a warning and skip this record
-                        trigger_error(sprintf('Partition \'%s\' is assigned to multiple consumers following sticky assignment generation %s.', $partition, $generation), \E_USER_WARNING);
-                    } else {
-                        $consumers[$generation] = $consumer;
-                    }
-                } else {
-                    $sortedConsumers                                  = [];
-                    $sortedConsumers[$generation]                     = $consumer;
-                    $sortedPartitionConsumersByGeneration[$partition] = $sortedConsumers;
+                $consumers = isset($sortedPartitionConsumersByGeneration[$partition]) ? $sortedPartitionConsumersByGeneration[$partition] : [];
+                if (isset($consumers[$generation])) {
+                    // A duplicate owner in one generation must not be assigned twice.
+                    trigger_error(sprintf('Partition \'%s\' is assigned to multiple consumers following sticky assignment generation %s.', $partition, $generation), \E_USER_WARNING);
+                    continue;
                 }
+                $consumers[$generation]                           = $consumer;
+                $sortedPartitionConsumersByGeneration[$partition] = $consumers;
             }
         }
 
-        // prevAssignment holds the prior ConsumerGenerationPair (before current) of each partition current and previous consumers are the last two consumers of each partition in the above sorted map
+        // The highest generation owns the current assignment; the next one is retained as the
+        // previous owner for sticky reverse movements.
         foreach ($sortedPartitionConsumersByGeneration as $partition => $consumers) {
             if (!$partition instanceof TopicPartition || !\is_array($consumers)) {
                 continue;
             }
-            // let's process the current (most recent) consumer first
+            krsort($consumers, \SORT_NUMERIC);
             $consumer = reset($consumers);
             if (!\is_string($consumer)) {
                 continue;
             }
             $currentAssignment[$consumer][] = $partition;
 
-            // now update previous assignment if any
             $generation = next($consumers);
             if ($generation !== false) {
-                $prevAssignment[$partition] = new ConsumerGenerationPair($consumers[$generation], $generation);
+                $previousGeneration         = key($consumers);
+                $prevAssignment[$partition] = new ConsumerGenerationPair($generation, $previousGeneration);
             }
         }
     }
@@ -547,7 +585,7 @@ class StickyAssignor extends AbstractPartitionAssignor
     private function canParticipateInReassignment2(TopicPartition $partition, ObjectKeyArray $partition2AllPotentialConsumers): bool
     {
         // if a partition has two or more potential consumers it is subject to reassignment.
-        return \count($partition2AllPotentialConsumers[$partition]) > 2;
+        return \count($partition2AllPotentialConsumers[$partition]) >= 2;
     }
 
     private function canParticipateInReassignment4(string $consumer, array $currentAssignment, array $consumer2AllPotentialPartitions, ObjectKeyArray $partition2AllPotentialConsumers): bool
@@ -586,7 +624,7 @@ class StickyAssignor extends AbstractPartitionAssignor
                 }
                 $consumer = $currentPartitionConsumer[$partition];
 
-                if (isset($prevAssignment[$consumer]) && \count($currentAssignment[$consumer]) > \count($currentAssignment[$prevAssignment[$partition]->getConsumer()]) + 1) {
+                if (isset($prevAssignment[$partition]) && \count($currentAssignment[$consumer]) > \count($currentAssignment[$prevAssignment[$partition]->getConsumer()]) + 1) {
                     $this->reassignPartition2($partition, $currentAssignment, $sortedCurrentSubscriptions, $currentPartitionConsumer, $prevAssignment[$partition]->getConsumer());
                     $reassignmentPerformed = $modified = true;
                     continue;
@@ -639,7 +677,7 @@ class StickyAssignor extends AbstractPartitionAssignor
         $allPartitions = [];
         foreach ($currentAssignment as $key => $topicPartitions) {
             foreach ($topicPartitions as $topicPartition) {
-                $allPartitions[$topicPartition] = $key;
+                $allPartitions[(string) $topicPartition] = $key;
             }
         }
 

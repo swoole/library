@@ -14,6 +14,7 @@ namespace Swoole\Kafka\Consumer;
 use Swoole\Coroutine\Channel;
 use Swoole\Kafka\Broker;
 use Swoole\Kafka\Consumer\Assignor\PartitionAssignorInterface;
+use Swoole\Kafka\Consumer\Assignor\StickyAssignor;
 use Swoole\Kafka\Consumer\Struct\ConsumerGroupMemberMetadata;
 use Swoole\Kafka\Exception\ConnectionException;
 use Swoole\Kafka\Exception\KafkaErrorException;
@@ -40,6 +41,11 @@ class Consumer
      * @var ConsumerConfig
      */
     protected $config;
+
+    /**
+     * @var PartitionAssignorInterface|null
+     */
+    protected $partitionAssignor;
 
     /**
      * @var Broker
@@ -680,6 +686,8 @@ class Consumer
 
             $metadata = new ConsumerGroupMemberMetadata();
             $metadata->setTopics($config->getTopic());
+            $assignor = $this->getPartitionAssignor();
+            $metadata->setUserData($assignor->subscriptionUserData($config->getTopic()));
             $metadataContent = $metadata->pack();
             $protocolName    = 'group';
             $protocols       = [
@@ -695,9 +703,6 @@ class Consumer
             $this->resetMemberId = false;
 
             if ($this->groupManager->isLeader()) {
-                $assignorClass = $config->getPartitionAssignmentStrategy();
-                /** @var PartitionAssignorInterface $assignor */
-                $assignor    = new $assignorClass();
                 $assignments = $assignor->assign($this->broker->getTopicsMeta(), $this->groupManager->getJoinGroupResponse()->getMembers());
                 $response    = $groupManager->syncGroup($groupId, $config->getGroupInstanceId(), $this->memberId, $this->generationId, $protocolName, ProtocolType::CONSUMER, $assignments, $config->getGroupRetry(), $config->getGroupRetrySleep());
             } else {
@@ -708,6 +713,9 @@ class Consumer
             $data                                = $response->getAssignment();
             if ($data !== '') {
                 $consumerGroupMemberAssignment->unpack($data);
+            }
+            if ($assignor instanceof StickyAssignor) {
+                $assignor->onAssignment($consumerGroupMemberAssignment, $this->generationId);
             }
 
             $this->initFetchOptions();
@@ -770,6 +778,16 @@ class Consumer
         $this->initFetchOptions();
         KafkaUtil::sleep($this->config->getGroupRetrySleep());
         $this->fetchMessages($attempt + 1);
+    }
+
+    private function getPartitionAssignor(): PartitionAssignorInterface
+    {
+        if (!$this->partitionAssignor instanceof PartitionAssignorInterface) {
+            $assignorClass           = $this->config->getPartitionAssignmentStrategy();
+            $this->partitionAssignor = new $assignorClass();
+        }
+
+        return $this->partitionAssignor;
     }
 
     private function resolveTopicPattern(): void
