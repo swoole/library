@@ -78,15 +78,31 @@ class Broker
             throw new \InvalidArgumentException('At least one broker or bootstrapServer is required');
         }
 
-        $url         = self::parseAddress($seeds[array_rand($seeds)]);
         $clientClass = KafkaUtil::getClientClass($config->getClient());
-        /** @var ClientInterface $client */
-        $client = new $clientClass($url['host'], $url['port'], $config, KafkaUtil::getSocketClass($config->getSocket()));
-        try {
-            $client->connect();
-            $response = $this->updateMetadata([], $client);
-        } finally {
-            $client->close();
+        $socketClass = KafkaUtil::getSocketClass($config->getSocket());
+        $response    = null;
+        $lastError   = null;
+        foreach (self::shuffleValues($seeds) as $seed) {
+            $url = self::parseAddress($seed);
+            /** @var ClientInterface $client */
+            $client = new $clientClass($url['host'], $url['port'], $config, $socketClass);
+            try {
+                $client->connect();
+                $response = $this->updateMetadata([], $client);
+                break;
+            } catch (\Throwable $e) {
+                // One unreachable seed must not fail discovery when several are configured; try the next one.
+                if (!KafkaUtil::isTransportError($e)) {
+                    throw $e;
+                }
+                Trace::log(sprintf('broker discovery seed %s failed: %s', $seed, $e->getMessage()));
+                $lastError = $e;
+            } finally {
+                $client->close();
+            }
+        }
+        if ($response === null) {
+            throw $lastError ?? new NoAliveBrokerException('No brokers are available');
         }
 
         $brokers = [];
@@ -180,7 +196,23 @@ class Broker
 
     public function getClient(?int $brokerId = null): ClientInterface
     {
-        return $this->getClientByBrokerId($brokerId ?? array_rand($this->brokers, 1));
+        if ($brokerId !== null) {
+            return $this->getClientByBrokerId($brokerId);
+        }
+        // When no broker id is given (metadata, FindCoordinator, ...), try brokers in random
+        // order until one connects. A single random pick lets one down broker veto the request.
+        $lastError = null;
+        foreach (self::shuffleValues(array_keys($this->brokers)) as $candidate) {
+            try {
+                return $this->getClientByBrokerId($candidate);
+            } catch (\Throwable $e) {
+                if (!KafkaUtil::isTransportError($e)) {
+                    throw $e;
+                }
+                $lastError = $e;
+            }
+        }
+        throw $lastError ?? new NoAliveBrokerException('No brokers are available');
     }
 
     public function getClientByBrokerId(int $brokerId): ClientInterface
@@ -318,6 +350,21 @@ class Broker
         ErrorCode::check($lastError);
 
         return null;
+    }
+
+    /**
+     * @template T
+     *
+     * @param array<T> $values
+     *
+     * @return array<T>
+     */
+    private static function shuffleValues(array $values): array
+    {
+        $values = array_values($values);
+        shuffle($values);
+
+        return $values;
     }
 
     /**

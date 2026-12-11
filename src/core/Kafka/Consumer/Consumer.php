@@ -16,9 +16,7 @@ use Swoole\Kafka\Broker;
 use Swoole\Kafka\Consumer\Assignor\PartitionAssignorInterface;
 use Swoole\Kafka\Consumer\Assignor\StickyAssignor;
 use Swoole\Kafka\Consumer\Struct\ConsumerGroupMemberMetadata;
-use Swoole\Kafka\Exception\ConnectionException;
 use Swoole\Kafka\Exception\KafkaErrorException;
-use Swoole\Kafka\Exception\SocketException;
 use Swoole\Kafka\Group\CoordinatorType;
 use Swoole\Kafka\Group\GroupManager;
 use Swoole\Kafka\Group\ProtocolType;
@@ -313,8 +311,7 @@ class Consumer
                     }
                 }
             } catch (\Throwable $e) {
-                $retryable = $e instanceof ConnectionException || $e instanceof SocketException || ($e instanceof \RuntimeException && $e->getMessage() === 'Recv data timeout');
-                if (!$retryable) {
+                if (!KafkaUtil::isTransportError($e)) {
                     throw $e;
                 }
                 // A long-running start() loop survives a network outage. Fatal protocol errors,
@@ -395,6 +392,16 @@ class Consumer
                 } else {
                     throw $e;
                 }
+                KafkaUtil::sleep($this->config->getGroupRetrySleep());
+            } catch (\Throwable $e) {
+                // Commits also need the coordinator connection; rediscover it and retry.
+                if (!KafkaUtil::isTransportError($e)) {
+                    throw $e;
+                }
+                if ($attempt >= $this->config->getGroupRetry()) {
+                    throw $e;
+                }
+                $this->refreshCoordinator();
                 KafkaUtil::sleep($this->config->getGroupRetrySleep());
             }
         }
@@ -504,8 +511,14 @@ class Consumer
         $request->setTopics($topics);
 
         $assignmentEpoch = $this->assignmentEpoch;
-        /** @var FetchResponse $response */
-        $response  = $this->broker->getClient($nodeId)->sendRecv($request);
+        try {
+            /** @var FetchResponse $response */
+            $response = $this->broker->getClient($nodeId)->sendRecv($request);
+        } catch (\Throwable $e) {
+            // A transport failure means the cached leader route may be stale; refresh it and let start() retry with backoff.
+            $this->recoverFetchRoute($e);
+            throw $e;
+        }
         if ($assignmentEpoch !== $this->assignmentEpoch) {
             return;
         }
@@ -575,7 +588,13 @@ class Consumer
                 }
             }
             if ($needUpdatePartitions) {
-                $offsetManager->updateListOffsets($needUpdatePartitions, $config->getOffsetRetry());
+                try {
+                    $offsetManager->updateListOffsets($needUpdatePartitions, $config->getOffsetRetry());
+                } catch (\Throwable $e) {
+                    // ListOffsets is leader-routed too; refresh the route on transport failures.
+                    $this->recoverFetchRoute($e);
+                    throw $e;
+                }
             }
         }
         if (!$madeProgress && $truncated && $messages === []) {
@@ -628,21 +647,34 @@ class Consumer
     protected function heartbeat(): void
     {
         $config = $this->config;
-        try {
-            $this->groupManager->heartbeat($config->getGroupId(), $config->getGroupInstanceId(), $this->memberId, $this->generationId);
-        } catch (KafkaErrorException $kafkaErrorException) {
-            switch ($kafkaErrorException->getCode()) {
-                case ErrorCode::REBALANCE_IN_PROGRESS:
-                case ErrorCode::UNKNOWN_MEMBER_ID:
-                case ErrorCode::ILLEGAL_GENERATION:
-                    $this->rejoin();
-                    break;
-                case ErrorCode::NOT_COORDINATOR:
-                case ErrorCode::COORDINATOR_NOT_AVAILABLE:
-                    $this->refreshCoordinator();
-                    break;
-                default:
-                    throw $kafkaErrorException;
+        for ($attempt = 0;; $attempt++) {
+            try {
+                $this->groupManager->heartbeat($config->getGroupId(), $config->getGroupInstanceId(), $this->memberId, $this->generationId);
+
+                return;
+            } catch (KafkaErrorException $kafkaErrorException) {
+                switch ($kafkaErrorException->getCode()) {
+                    case ErrorCode::REBALANCE_IN_PROGRESS:
+                    case ErrorCode::UNKNOWN_MEMBER_ID:
+                    case ErrorCode::ILLEGAL_GENERATION:
+                        $this->rejoin();
+
+                        return;
+                    case ErrorCode::NOT_COORDINATOR:
+                    case ErrorCode::COORDINATOR_NOT_AVAILABLE:
+                        $this->refreshCoordinator();
+
+                        return;
+                    default:
+                        throw $kafkaErrorException;
+                }
+            } catch (\Throwable $e) {
+                // A broker going down yields a connection error, not NOT_COORDINATOR.
+                // Rediscover the coordinator and retry once against the new address.
+                if ($attempt > 0 || !KafkaUtil::isTransportError($e)) {
+                    throw $e;
+                }
+                $this->refreshCoordinator();
             }
         }
     }
@@ -755,6 +787,19 @@ class Consumer
                     // FENCED_INSTANCE_ID means another static instance owns this identity.
                     throw $ke;
             }
+        } catch (\Throwable $e) {
+            // JoinGroup/SyncGroup/OffsetFetch all depend on the coordinator connection.
+            // Rediscover it and retry the whole rejoin a bounded number of times.
+            if (!KafkaUtil::isTransportError($e)) {
+                throw $e;
+            }
+            if (++$this->rejoinAttempts > $this->config->getGroupRetry()) {
+                throw $e;
+            }
+            $this->refreshCoordinator();
+            Trace::log(sprintf('rejoin transport retry attempt=%d', $this->rejoinAttempts));
+            KafkaUtil::sleep($this->config->getGroupRetrySleep());
+            goto rejoinBegin;
         }
     }
 
@@ -764,6 +809,33 @@ class Consumer
         $this->coordinator = $this->groupManager->findCoordinator($config->getGroupId(), CoordinatorType::GROUP, $config->getGroupRetry(), $config->getGroupRetrySleep());
         foreach ($this->offsetManagers as $offsetManager) {
             $offsetManager->setCoordinatorNodeId($this->coordinator->getNodeId());
+        }
+    }
+
+    /**
+     * Invalidate and rebuild the cached leader route after a transport failure.
+     *
+     * Non-transport errors are passed back to the caller, which rethrows them. If the refresh
+     * itself fails, only trace it: the original connection error must not be masked, and the
+     * next Fetch triggers the refresh again.
+     */
+    private function recoverFetchRoute(\Throwable $e): void
+    {
+        if (!KafkaUtil::isTransportError($e)) {
+            return;
+        }
+        $topics   = $this->config->getTopic();
+        $previous = $this->fetchOptions;
+        try {
+            $this->broker->invalidateTopics($topics);
+            $this->broker->getTopicsMeta($topics);
+            $this->initFetchOptions();
+            if ($this->fetchOptions === []) {
+                // Do not leave an empty route when metadata has no usable leader yet; the poll loop would spin forever.
+                $this->fetchOptions = $previous;
+            }
+        } catch (\Throwable $refreshError) {
+            Trace::log(sprintf('fetch route refresh failed %s: %s', $refreshError::class, $refreshError->getMessage()));
         }
     }
 

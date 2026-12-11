@@ -217,6 +217,13 @@ class Producer
                 $client?->close();
             } catch (\Throwable) {
             }
+            // A transport failure leaves leadership unconfirmed. Invalidate cached metadata so
+            // the next application send resolves the leader again. This batch is still not replayed.
+            $topics = [];
+            foreach ($request->getTopics() as $topicData) {
+                $topics[] = $topicData->getName();
+            }
+            $this->broker->invalidateTopics($topics);
             throw new ProduceException('Produce outcome is unknown; the broker may have appended the batch, so it was not replayed automatically', 0, $e);
         }
     }
