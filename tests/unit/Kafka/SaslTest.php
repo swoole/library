@@ -104,6 +104,27 @@ class SaslTest extends TestCase
         (new ScramSha512Sasl($client, $client->getConfig()))->auth();
     }
 
+    public function testPlainAndScramAcceptZeroAsCredentials(): void
+    {
+        $config = (new CommonConfig())->setSasl(['username' => '0', 'password' => '0']);
+        $client = new RecordingClient('kafka.example', 9092, $config);
+
+        $this->assertSame("\x000\x000", (new PlainSasl($client, $config))->getAuthBytes());
+        $this->assertStringStartsWith('n,,n=0,r=', (new ScramSha512Sasl($client, $config))->getAuthBytes());
+    }
+
+    public function testAwsMskIamAcceptsZeroAsStaticCredentials(): void
+    {
+        if (!class_exists(\Aws\Signature\SignatureV4::class)) {
+            $this->markTestSkipped('aws/aws-sdk-php is not installed');
+        }
+        $config  = (new CommonConfig())->setSasl(['region' => 'eu-west-1', 'key' => '0', 'secret' => '0']);
+        $client  = new RecordingClient('b-1.example.com', 9098, $config);
+        $payload = json_decode((new AwsMskIamSasl($client, $config))->getAuthBytes(), true);
+
+        $this->assertStringStartsWith('0/', $payload['x-amz-credential']);
+    }
+
     public function testPlainRejectsMissingCredentials(): void
     {
         $config = new CommonConfig();

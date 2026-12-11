@@ -40,7 +40,7 @@ class PartitionMovements
 
         $topic                          = $partition->getTopic();
         $partitionMovementsForThisTopic = $this->partitionMovementsByTopic[$topic];
-        unset($partitionMovementsForThisTopic[$pair][$partition]);
+        unset($partitionMovementsForThisTopic[$pair][(string) $partition]);
         if (empty($partitionMovementsForThisTopic[$pair])) {
             unset($partitionMovementsForThisTopic[$pair]);
         }
@@ -59,8 +59,12 @@ class PartitionMovements
             $this->partitionMovementsByTopic[$topic] = new ObjectKeyArray();
         }
 
-        $partitionMovementsForThisTopic          = $this->partitionMovementsByTopic[$topic];
-        $partitionMovementsForThisTopic[$pair][] = $partition;
+        $partitionMovementsForThisTopic = $this->partitionMovementsByTopic[$topic];
+        $movements                      = $partitionMovementsForThisTopic[$pair] ?? [];
+        // ObjectKeyArray returns null for a missing pair; append to a real array and write it
+        // back instead of appending through a temporary reference.
+        $movements[(string) $partition]        = $partition;
+        $partitionMovementsForThisTopic[$pair] = $movements;
     }
 
     public function movePartition(TopicPartition $partition, string $oldConsumer, string $newConsumer): void
@@ -158,14 +162,13 @@ class PartitionMovements
             unset($reducedPairs[$key]);
             $path = [$pair->getSrcMemberId()];
             if ($this->isLinked($pair->getDstMemberId(), $pair->getSrcMemberId(), $reducedPairs, $path) && !$this->in($path, $cycles)) {
-                $cycles[] = [$path];
+                $cycles[] = $path;
             }
         }
 
         // for now we want to make sure there is no partition movements of the same topic between a pair of consumers.
         // the odds of finding a cycle among more than two consumers seem to be very low (according to various randomized tests with the given sticky algorithm) that it should not worth the added complexity of handling those cases.
         foreach ($cycles as $cycle) {
-            // @phpstan-ignore-next-line
             if (\count($cycle) === 3) { // indicates a cycle of length 2
                 return true;
             }
@@ -177,10 +180,8 @@ class PartitionMovements
     public function isSticky(): bool
     {
         foreach ($this->partitionMovementsByTopic as $topicMovements) {
-            foreach ($topicMovements as $topicMovementPairs => $_) {
-                if ($this->hasCycles($topicMovementPairs)) {
-                    return false;
-                }
+            if ($this->hasCycles($topicMovements->getKeys())) {
+                return false;
             }
         }
 

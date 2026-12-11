@@ -104,36 +104,70 @@ class SwooleSocket implements SocketInterface
 
     public function close(): bool
     {
+        $this->receivedBuffer = '';
         if ($this->socket) {
             $this->socket->close();
-            $this->receivedBuffer = '';
 
             return true;
         }
+
         return false;
     }
 
     public function send(string $data, ?float $timeout = null): int
     {
-        $result = $this->socket->send($data);
-        if ($result === false) {
-            $this->close();
-            throw new SocketException(sprintf('Could not write data to stream, %s [%d]', $this->socket->errMsg, $this->socket->errCode));
+        if ($data === '') {
+            return 0;
+        }
+        if ($timeout === null) {
+            $timeout = $this->config->getSendTimeout();
         }
 
-        return $result;
+        $socket  = $this->socket;
+        $length  = \strlen($data);
+        $written = 0;
+        $begin   = microtime(true);
+        while ($written < $length) {
+            $leftTime = $timeout < 0 ? -1 : $timeout - (microtime(true) - $begin);
+            if ($leftTime >= 0 && $leftTime <= 0) {
+                $this->close();
+                throw new SocketException(sprintf('Timed out writing %d bytes to stream after writing %d bytes', $length, $written));
+            }
+
+            // Coroutine\Client::send() may report a positive short write. Only a full write is
+            // success; after any failed prefix the Kafka stream cannot safely be reused.
+            $result = $socket->send(substr($data, $written), $leftTime);
+            if ($result === false || $result === 0) {
+                $code = $socket->errCode;
+                $msg  = $socket->errMsg;
+                $this->close();
+                throw new SocketException(sprintf('Could not write data to stream after writing %d of %d bytes, %s [%d]', $written, $length, $msg, $code));
+            }
+            $written += $result;
+        }
+
+        return $length;
     }
 
     public function recv(int $length, ?float $timeout = null): string
     {
+        if ($length === 0) {
+            return '';
+        }
         $beginTime = microtime(true);
         if ($timeout === null) {
             $timeout = $this->config->getRecvTimeout();
         }
         Trace::log(sprintf('socket recv %s:%d len=%d timeout=%s', $this->host, $this->port, $length, $timeout));
-        $leftTime = $timeout;
-        while ($this->socket && !isset($this->receivedBuffer[$length - 1]) && ($timeout == -1 || $leftTime > 0)) {
-            $buffer = $this->socket->recv($timeout);
+        while ($this->socket && !isset($this->receivedBuffer[$length - 1])) {
+            $leftTime = $timeout < 0 ? -1 : $timeout - (microtime(true) - $beginTime);
+            if ($leftTime >= 0 && $leftTime <= 0) {
+                $this->close();
+                throw new SocketException(sprintf('Timed out reading %d bytes from stream', $length));
+            }
+
+            // Each read gets only the remainder of the total deadline, not a fresh timeout.
+            $buffer = $this->socket->recv($leftTime);
             if ($buffer === '' || $buffer === false) {
                 $code = $this->socket->errCode;
                 $msg  = $this->socket->errMsg;
@@ -141,9 +175,6 @@ class SwooleSocket implements SocketInterface
                 throw new SocketException(sprintf('Could not recv data from stream, %s [%d]', $msg, $code));
             }
             $this->receivedBuffer .= $buffer;
-            if ($timeout > 0) {
-                $leftTime = $timeout - (microtime(true) - $beginTime);
-            }
         }
 
         if (isset($this->receivedBuffer[$length - 1])) {
@@ -154,12 +185,7 @@ class SwooleSocket implements SocketInterface
             return $result;
         }
 
-        if ($this->socket->isConnected()) {
-            $this->close();
-            throw new SocketException('Could not recv data from stream');
-        }
-
-        return '';
+        throw new SocketException('Could not recv data from a closed stream');
     }
 
     protected function getClientType(): int
