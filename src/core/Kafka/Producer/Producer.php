@@ -137,7 +137,9 @@ class Producer
             foreach ($requests as $brokerId => $topics) {
                 $topicData = [];
                 foreach ($topics as $topicName => $partitions) {
-                    $topicData[] = (new TopicProduceData())->setName($topicName)->setPartitions($partitions);
+                    // PHP converts a numeric string map key back to int; protocol setters require
+                    // the original topic name to be restored as a string.
+                    $topicData[] = (new TopicProduceData())->setName((string) $topicName)->setPartitions($partitions);
                 }
                 $request  = (new ProduceRequest())->setAcks($acks)->setTimeoutMs($timeoutMs)->setTopics($topicData);
                 $response = $this->sendProduceRequest($brokerId, $request, $acks !== 0);

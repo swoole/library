@@ -85,6 +85,25 @@ class ProducerTest extends TestCase
         }
     }
 
+    public function testNumericTopicNameIsEncodedAsAString(): void
+    {
+        $client = $this->createMock(ClientInterface::class);
+        $client->method('send')->willReturnCallback(function (ProduceRequest $request): int {
+            $this->assertSame('98656404', $request->getTopics()[0]->getName());
+
+            return 1;
+        });
+        $client->method('recv')->willReturn($this->produceResponse([0 => ErrorCode::NONE], '98656404'));
+        $broker = $this->getMockBuilder(Broker::class)->setConstructorArgs([new ProducerConfig()])->onlyMethods(['getTopicsMeta', 'getBrokerIdByTopic', 'getClient'])->getMock();
+        $broker->method('getTopicsMeta')->willReturn([]);
+        $broker->method('getBrokerIdByTopic')->willReturn(1);
+        $broker->method('getClient')->willReturn($client);
+
+        $producer = $this->producer($broker, (new ProducerConfig())->setAcks(1));
+        $producer->send('98656404', 'value', null, [], 0);
+        $this->addToAssertionCount(1);
+    }
+
     private function producer(Broker $broker, ProducerConfig $config): Producer
     {
         $producer = (new \ReflectionClass(Producer::class))->newInstanceWithoutConstructor();
@@ -100,7 +119,7 @@ class ProducerTest extends TestCase
     /**
      * @param array<int, int> $errors
      */
-    private function produceResponse(array $errors): ProduceResponse
+    private function produceResponse(array $errors, string $topic = 'topic'): ProduceResponse
     {
         $partitions = [];
         foreach ($errors as $partition => $error) {
@@ -108,7 +127,7 @@ class ProducerTest extends TestCase
         }
 
         return (new ProduceResponse())->setResponses([
-            (new TopicProduceResponse())->setName('topic')->setPartitions($partitions),
+            (new TopicProduceResponse())->setName($topic)->setPartitions($partitions),
         ]);
     }
 }
