@@ -171,6 +171,17 @@ class Consumer
         Trace::log('consumer construct done ' . $groupId);
     }
 
+    public function __destruct()
+    {
+        // Destruction only releases local resources. A network LeaveGroup can block shutdown;
+        // explicit close() remains responsible for leaving the group cleanly.
+        try {
+            $this->stopHeartbeat();
+            $this->broker->close();
+        } catch (\Throwable) {
+        }
+    }
+
     public function rejoin(): void
     {
         rejoinBegin:
@@ -243,13 +254,18 @@ class Consumer
     public function close(): void
     {
         Trace::log('consumer close member=' . $this->memberId);
-        if (!$this->manualAssignment && $this->memberId !== '') {
-            $config  = $this->config;
-            $groupId = $config->getGroupId();
-            $this->groupManager->leaveGroup($groupId, $this->memberId, $config->getGroupInstanceId(), $config->getGroupRetry(), $config->getGroupRetrySleep());
-        }
-        $this->broker->close();
+        // Stop timer callbacks first, and always release every broker connection even when the
+        // coordinator is unreachable during LeaveGroup.
         $this->stopHeartbeat();
+        try {
+            if (!$this->manualAssignment && $this->memberId !== '') {
+                $config  = $this->config;
+                $groupId = $config->getGroupId();
+                $this->groupManager->leaveGroup($groupId, $this->memberId, $config->getGroupInstanceId(), $config->getGroupRetry(), $config->getGroupRetrySleep());
+            }
+        } finally {
+            $this->broker->close();
+        }
         Trace::log('consumer close done');
     }
 
@@ -447,13 +463,25 @@ class Consumer
     protected function startHeartbeat(): void
     {
         $this->lastHeartbeatTime = microtime(true);
-        $this->heartbeatTimerId  = $this->timer->tick((int) ($this->config->getGroupHeartbeat() * 1000), function () {
+        $self                    = \WeakReference::create($this);
+        $this->heartbeatTimerId  = $this->timer->tick((int) ($this->config->getGroupHeartbeat() * 1000), static function () use ($self) {
+            $consumer = $self->get();
+            if (!$consumer instanceof self) {
+                return;
+            }
             try {
-                $this->heartbeat();
-            } catch (KafkaErrorException $e) {
-                $callback = $this->getConfig()->getExceptionCallback();
-                if ($callback) {
-                    $callback($e);
+                $consumer->heartbeat();
+            } catch (\Throwable $e) {
+                // An uncaught timer exception is process-fatal. Keep the timer alive so a later
+                // tick can retry, and report through the configured callback when available.
+                Trace::log(sprintf('heartbeat failed %s: %s', $e::class, $e->getMessage()));
+                try {
+                    $callback = $consumer->getConfig()->getExceptionCallback();
+                    if ($callback) {
+                        $callback($e);
+                    }
+                } catch (\Throwable $callbackError) {
+                    Trace::log(sprintf('heartbeat exception callback failed %s: %s', $callbackError::class, $callbackError->getMessage()));
                 }
             }
         });

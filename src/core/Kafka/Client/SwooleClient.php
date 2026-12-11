@@ -45,7 +45,12 @@ class SwooleClient extends SyncClient
     /**
      * @var bool
      */
-    private $connected = false;
+    private $closing = false;
+
+    /**
+     * @var int
+     */
+    private $readerGeneration = 0;
 
     public function __construct(string $host, int $port, ?CommonConfig $config = null, string $socketClass = SwooleSocket::class)
     {
@@ -54,8 +59,6 @@ class SwooleClient extends SyncClient
 
     public function __destruct()
     {
-        // A request that throws never reaches close(). The reader would otherwise stay
-        // blocked in recv(), and Coroutine::run() would not return.
         try {
             $this->close();
         } catch (\Throwable) {
@@ -65,23 +68,46 @@ class SwooleClient extends SyncClient
 
     public function connect(): void
     {
-        parent::connect();
-        $this->connected = true;
+        if ($this->coRecvRunning || $this->socket->isConnected()) {
+            $this->close();
+        }
+        $this->closing = false;
+        try {
+            parent::connect();
+        } catch (\Throwable $e) {
+            $this->close();
+            throw $e;
+        }
     }
 
     public function close(): bool
     {
-        $this->connected     = false;
-        $this->coRecvRunning = false;
-        $cid                 = $this->recvCoId;
-        $this->recvCoId      = false;
-        if (\is_int($cid) && $cid !== Coroutine::getCid() && Coroutine::exists($cid)) {
+        $cid                   = $this->recvCoId;
+        $this->closing         = true;
+        $this->coRecvRunning   = false;
+        $this->recvCoId        = false;
+        $this->readerGeneration++;
+        $channels               = $this->recvChannels;
+        $this->recvChannels     = [];
+        $this->waitResponseMaps = [];
+
+        $inCoroutine = Coroutine::getCid() >= 0;
+        $cancel      = $inCoroutine && \is_int($cid) && $cid !== Coroutine::getCid() && Coroutine::exists($cid);
+        if ($cancel) {
             Coroutine::cancel($cid);
         }
-        $this->failWaiters(new SocketException('Connection closed'));
-        $this->recvChannels = [];
 
-        return $this->socket->close();
+        try {
+            $result = $this->socket->close();
+        } finally {
+            if ($cancel) {
+                // The old reader must finish before a waiter can reconnect this socket.
+                Coroutine::join([$cid]);
+            }
+            self::notifyChannels($channels, new SocketException('Connection closed'));
+        }
+
+        return $result;
     }
 
     /**
@@ -91,6 +117,10 @@ class SwooleClient extends SyncClient
      */
     public function send(AbstractRequest $request, ?RequestHeader $header = null, bool $hasResponse = true): int
     {
+        if ($this->closing || !$this->socket->isConnected()) {
+            throw new SocketException('Connection closed');
+        }
+
         $apiKey = $request->getRequestApiKey();
         if ($header === null) {
             $header = new RequestHeader();
@@ -99,109 +129,190 @@ class SwooleClient extends SyncClient
             $header->setClientId($this->getConfig()->getClientId());
             $header->setCorrelationId(++$this->correlationIdIncrValue);
         }
-        $kafkaRequest                       = new KafkaRequest($request, $header);
-        $correlationId                      = $header->getCorrelationId();
+        $kafkaRequest  = new KafkaRequest($request, $header);
+        $correlationId = $header->getCorrelationId();
         Trace::log(sprintf('send %s correlation=%d %s:%d', $request->getApiKeyText(), $correlationId, $this->getHost(), $this->getPort()));
-        $this->recvChannels[$correlationId] = new Channel(1);
+
         if ($hasResponse) {
+            // Register before writing: a fast broker response may arrive before recv() starts.
+            $this->recvChannels[$correlationId]     = new Channel(1);
             $this->waitResponseMaps[$correlationId] = [
                 'apiKey'           => $apiKey,
                 'apiVersion'       => $header->getRequestApiVersion(),
                 'flexibleVersions' => $request->getFlexibleVersions(),
             ];
         }
-        $this->socket->send($kafkaRequest->pack());
+
+        try {
+            $this->socket->send($kafkaRequest->pack());
+        } catch (\Throwable $e) {
+            unset($this->recvChannels[$correlationId], $this->waitResponseMaps[$correlationId]);
+            throw $e;
+        }
 
         return $correlationId;
     }
 
     public function recv(?int $correlationId, ?ResponseHeader &$header = null): AbstractResponse
     {
-        if (!isset($this->waitResponseMaps[$correlationId])) {
+        if (!isset($this->waitResponseMaps[$correlationId], $this->recvChannels[$correlationId])) {
             throw new \InvalidArgumentException(sprintf('Invalid correlationId %s', $correlationId));
         }
-        $mapData  = $this->waitResponseMaps[$correlationId];
-        $recvCoId = $this->recvCoId;
-        if (!$recvCoId || ($recvCoId !== true && !Coroutine::exists($recvCoId))) {
-            $this->startRecvCo();
-        }
-        if (isset($this->recvChannels[$correlationId])) {
-            $channel = $this->recvChannels[$correlationId];
-        } else {
-            $this->recvChannels[$correlationId] = $channel = new Channel(1);
-        }
-        $timeout = $this->getConfig()->getRecvTimeout();
-        Trace::log(sprintf('recv pop correlation=%s timeout=%s %s:%d', $correlationId, $timeout, $this->getHost(), $this->getPort()));
-        $data = $channel->pop($timeout);
-        Trace::log(sprintf('recv pop done correlation=%s %s', $correlationId, $data === false ? 'timeout' : ($data instanceof \Throwable ? $data::class : 'frame')));
-        unset($this->recvChannels[$correlationId]);
-        if ($data === false) {
-            throw new \RuntimeException('Recv data timeout');
-        }
-        if ($data instanceof \Exception) {
-            throw $data;
-        }
+        $mapData = $this->waitResponseMaps[$correlationId];
+        $channel = $this->recvChannels[$correlationId];
 
-        $header = new ResponseHeader();
-        $header->unpack($data, $size, ResponseHeader::parseVersion($mapData['apiVersion'], $mapData['flexibleVersions'], $mapData['apiKey']));
-        $data = substr($data, $size);
+        try {
+            if (!$this->coRecvRunning) {
+                $this->startRecvCo();
+            }
+            $timeout = $this->getConfig()->getRecvTimeout();
+            Trace::log(sprintf('recv pop correlation=%s timeout=%s %s:%d', $correlationId, $timeout, $this->getHost(), $this->getPort()));
+            $data = $channel->pop($timeout);
+            Trace::log(sprintf('recv pop done correlation=%s %s', $correlationId, $data === false ? 'timeout' : ($data instanceof \Throwable ? $data::class : 'frame')));
+            if ($data === false) {
+                // A late response for this correlation id would corrupt the next request on the
+                // same connection, so a request timeout closes the whole transport.
+                $this->close();
+                throw new \RuntimeException('Recv data timeout');
+            }
+            if ($data instanceof \Throwable) {
+                throw $data;
+            }
 
-        $result = ApiKeys::createResponse($mapData['apiKey'], $data, $mapData['apiVersion']);
-        unset($this->waitResponseMaps[$correlationId]);
+            $header = new ResponseHeader();
+            $header->unpack($data, $size, ResponseHeader::parseVersion($mapData['apiVersion'], $mapData['flexibleVersions'], $mapData['apiKey']));
+            $data = substr($data, $size);
 
-        return $result;
+            return ApiKeys::createResponse($mapData['apiKey'], $data, $mapData['apiVersion']);
+        } finally {
+            // Timeouts, exceptions and response parser failures must not leak request state.
+            unset($this->recvChannels[$correlationId], $this->waitResponseMaps[$correlationId]);
+        }
     }
 
     private function startRecvCo(): void
     {
+        if ($this->closing || !$this->socket->isConnected()) {
+            throw new SocketException('Connection closed');
+        }
+
         $this->coRecvRunning = true;
+        $generation          = ++$this->readerGeneration;
+        $socket              = $this->socket;
+        $self                = \WeakReference::create($this);
         Trace::log(sprintf('recv co create %s:%d', $this->getHost(), $this->getPort()));
-        $this->recvCoId = Coroutine::create(function () {
-            Trace::log(sprintf('recv co enter %s:%d', $this->getHost(), $this->getPort()));
-            while ($this->coRecvRunning) {
-                try {
-                    $data = $this->socket->recv(4, -1);
-                    if ($data === '' || \strlen($data) !== 4) {
-                        $this->failWaiters(new SocketException('Connection closed'));
+        $this->recvCoId = Coroutine::create(static function () use ($self, $socket, $generation): void {
+            $failure = null;
+            try {
+                while (true) {
+                    $client = $self->get();
+                    if (!$client instanceof self || !$client->readerIsCurrent($generation)) {
+                        break;
+                    }
+                    unset($client);
+
+                    // Do not hold a strong client reference across a blocking read. Otherwise a
+                    // forgotten client can never be destructed and Coroutine\run() never returns.
+                    $data   = $socket->recv(4, -1);
+                    $client = $self->get();
+                    if (!$client instanceof self || !$client->readerIsCurrent($generation)) {
+                        break;
+                    }
+                    if (\strlen($data) !== 4) {
+                        $failure = new SocketException('Connection closed');
                         break;
                     }
                     $length = Int32::unpack($data);
                     if ($length < 0 || $length > SwooleSocket::READ_MAX_LENGTH) {
-                        $this->failWaiters(new SocketException(sprintf('Invalid response length %d', $length)));
+                        $failure = new SocketException(sprintf('Invalid response length %d', $length));
                         break;
                     }
-                    $data = $this->socket->recv($length);
-                    if ($data === '' || \strlen($data) !== $length) {
-                        $this->failWaiters(new SocketException('Connection closed'));
+
+                    unset($client);
+                    $data   = $socket->recv($length, -1);
+                    $client = $self->get();
+                    if (!$client instanceof self || !$client->readerIsCurrent($generation)) {
                         break;
                     }
+                    if (\strlen($data) !== $length) {
+                        $failure = new SocketException('Connection closed');
+                        break;
+                    }
+
                     $correlationId = Int32::unpack($data);
-                    if (isset($this->recvChannels[$correlationId])) {
-                        $this->recvChannels[$correlationId]->push($data);
-                    }
-                } catch (\Exception $e) {
-                    Trace::log(sprintf('recv co fail %s:%d %s: %s', $this->getHost(), $this->getPort(), $e::class, $e->getMessage()));
-                    if (!($e instanceof SocketException && !$this->connected)) {
-                        $callback = $this->getConfig()->getExceptionCallback();
-                        if ($callback) {
-                            $callback($e);
+                    if (isset($client->recvChannels[$correlationId])) {
+                        $channel = $client->recvChannels[$correlationId];
+                        // A duplicate response must not block the only reader on a full channel.
+                        if (!$channel->isFull()) {
+                            $channel->push($data);
                         }
                     }
-                    $this->failWaiters($e);
-                    break;
                 }
+            } catch (\Throwable $e) {
+                $failure = $e;
             }
-            $this->coRecvRunning = false;
-            $this->connected     = false;
-            Trace::log(sprintf('recv co exit %s:%d', $this->getHost(), $this->getPort()));
-            $this->socket->close();
+
+            $client = $self->get();
+            if ($client instanceof self) {
+                $client->finishReader($generation, $failure);
+            }
+            try {
+                $socket->close();
+            } catch (\Throwable) {
+                // Reader cleanup must never become an uncaught coroutine exception.
+            }
         });
     }
 
-    private function failWaiters(\Throwable $e): void
+    private function readerIsCurrent(int $generation): bool
     {
-        foreach ($this->recvChannels as $channel) {
-            $channel->push($e);
+        return !$this->closing && $this->coRecvRunning && $this->readerGeneration === $generation;
+    }
+
+    private function finishReader(int $generation, ?\Throwable $failure): void
+    {
+        if ($this->readerGeneration !== $generation) {
+            return;
+        }
+
+        $this->closing          = true;
+        $this->coRecvRunning    = false;
+        $this->recvCoId         = false;
+        $channels               = $this->recvChannels;
+        $this->recvChannels     = [];
+        $this->waitResponseMaps = [];
+        $failure                = $failure ?? new SocketException('Connection closed');
+        Trace::log(sprintf('recv co exit %s:%d %s: %s', $this->getHost(), $this->getPort(), $failure::class, $failure->getMessage()));
+
+        try {
+            $callback = $this->getConfig()->getExceptionCallback();
+            if ($callback) {
+                $callback($failure);
+            }
+        } catch (\Throwable $callbackError) {
+            Trace::log(sprintf('recv co exception callback failed %s: %s', $callbackError::class, $callbackError->getMessage()));
+        }
+        self::notifyChannels($channels, $failure);
+    }
+
+    /**
+     * @param Channel[] $channels
+     */
+    private static function notifyChannels(array $channels, \Throwable $error): void
+    {
+        if (Coroutine::getCid() < 0) {
+            return;
+        }
+        foreach ($channels as $channel) {
+            try {
+                // Channel::push(..., 0) waits indefinitely on Swoole 6.3. There is no yield
+                // between isFull() and this push, so an available slot is safe to use.
+                if (!$channel->isFull()) {
+                    $channel->push($error);
+                }
+            } catch (\Throwable) {
+                // Closing a client is best effort and must not deadlock or throw from a reader.
+            }
         }
     }
 }

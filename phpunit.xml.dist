@@ -68,6 +68,7 @@
       - Kafka/BrokerTest produces and consumes on the shared Kafka broker, so two of them at once would
         read each other's records. It also calls Coroutine::run(), and counit has already started the
         scheduler, which refuses a second one.
+      - Kafka/SocketTest verifies wall-clock deadlines and starts its own coroutine scheduler.
       - Kafka/TraceTest sets the process-wide SWOOLE_KAFKA_TRACE variable. A Kafka client running at the
         same time would write its requests into that file, or stop writing the CI artifact.
     -->
@@ -86,6 +87,7 @@
       <file>tests/unit/Ext/StandardHookTest.php</file>
       <file>tests/unit/Ext/SocketsHookTest.php</file>
       <file>tests/unit/Kafka/BrokerTest.php</file>
+      <file>tests/unit/Kafka/SocketTest.php</file>
       <file>tests/unit/Kafka/TraceTest.php</file>
     </testsuite>
   </testsuites>

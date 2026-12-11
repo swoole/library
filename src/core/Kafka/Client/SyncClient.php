@@ -46,7 +46,7 @@ class SyncClient implements ClientInterface
     /**
      * @var array
      */
-    protected $waitResponseMaps;
+    protected $waitResponseMaps = [];
 
     /**
      * @var int
