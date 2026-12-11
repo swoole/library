@@ -316,6 +316,6 @@ class Proxy
      */
     private static function isIdempotent(HttpRequest $request): bool
     {
-        return in_array(strtoupper($request->getMethod() ?? ''), ['GET', 'HEAD', 'OPTIONS', 'TRACE', 'PUT', 'DELETE'], true);
+        return in_array($request->getMethod() ?? '', ['GET', 'HEAD', 'OPTIONS', 'TRACE', 'PUT', 'DELETE'], true);
     }
 }

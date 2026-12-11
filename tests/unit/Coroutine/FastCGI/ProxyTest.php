@@ -297,7 +297,10 @@ class ProxyTest extends TestCase
     public function testConnectionClosedAfterTheRequestWasSent(): void
     {
         self::coRun(function (): void {
-            foreach (['GET' => 3, 'POST' => 2] as $method => $expected) {
+            foreach ([
+                'GET' => 3, 'PUT' => 3, 'DELETE' => 3, 'POST' => 2,
+                'get' => 2, 'put' => 2, 'delete' => 2, 'HeAd' => 2,
+            ] as $method => $expected) {
                 $requests = 0;
                 $server   = new Server('127.0.0.1', 0);
                 $server->handle(static function (Connection $connection) use (&$requests): void {
@@ -328,11 +331,11 @@ class ProxyTest extends TestCase
                 $server->shutdown();
 
                 self::assertSame($expected, $requests, "The number of {$method} requests the server received.");
-                if ($method === 'GET') {
-                    self::assertNull($error, 'The GET request was sent once more, and answered.');
+                if ($expected === 3) {
+                    self::assertNull($error, "The {$method} request was sent once more, and answered.");
                     self::assertSame('request 3', $proxy->responses[1]->getBody());
                 } else {
-                    self::assertSame(SOCKET_ECONNRESET, $error, 'The POST request was not sent twice.');
+                    self::assertSame(SOCKET_ECONNRESET, $error, "The {$method} request was not sent twice.");
                 }
             }
         });

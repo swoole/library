@@ -29,6 +29,22 @@ use Swoole\Tests\TestCase;
  */
 class HttpProxyTest extends TestCase
 {
+    public function testNonUppercaseMethodsAreRejectedBeforeForwarding(): void
+    {
+        $proxy = new HttpProxy('127.0.0.1', 80, maxConnections: 0);
+        foreach (['get', 'head', 'HeAd', 'post', 'put', 'delete', 'options'] as $method) {
+            $request         = new Request();
+            $request->server = ['request_method' => $method, 'request_uri' => '/'];
+            $response        = $this->createMock(Response::class);
+            $response->expects($this->once())->method('status')->with(405)->willReturn(true);
+            $response->expects($this->once())->method('header')
+                ->with('Allow', \Swoole\Proxy\HttpMessage::ALLOWED_METHODS)->willReturn(true)
+            ;
+            $response->expects($this->once())->method('end')->with('Method Not Allowed')->willReturn(true);
+            $proxy->forward($request, $response);
+        }
+    }
+
     public function testGetAndPostAreForwardedWithStatusAndHeaders(): void
     {
         self::coRun(function (): void {

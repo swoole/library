@@ -49,7 +49,7 @@ final class HttpMessage
 
     public static function isMethodAllowed(string $method): bool
     {
-        return isset(self::METHODS[strtoupper($method)]);
+        return isset(self::METHODS[$method]);
     }
 
     /**

@@ -79,7 +79,7 @@ final class HttpProxy
     public function forward(Request $request, Response $response): void
     {
         $server = $request->server ?? [];
-        $method = strtoupper((string) ($server['request_method'] ?? ''));
+        $method = (string) ($server['request_method'] ?? '');
         if (!HttpMessage::isMethodAllowed($method)) {
             $response->status(405);
             $response->header('Allow', HttpMessage::ALLOWED_METHODS);

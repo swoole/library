@@ -111,6 +111,39 @@ class HttpDriverTest extends TestCase
         });
     }
 
+    /** @dataProvider drivers */
+    public function testDriversPreserveMethodCase(string $driver): void
+    {
+        self::coRun(function () use ($driver): void {
+            // A raw peer accepts custom method tokens without interpreting them as standard methods.
+            $server = new Server('127.0.0.1', 0);
+            $server->handle(static function ($connection): void {
+                $request = '';
+                while (!str_contains($request, "\r\n\r\n")) {
+                    $chunk = $connection->recv();
+                    if ($chunk === '' || $chunk === false) {
+                        $connection->close();
+                        return;
+                    }
+                    $request .= $chunk;
+                }
+                $method = strstr($request, ' ', true);
+                $connection->send("HTTP/1.1 200 OK\r\nContent-Length: " . strlen($method)
+                    . "\r\nConnection: close\r\n\r\n" . $method);
+                $connection->close();
+            });
+            go(static fn () => $server->start());
+            $send = __NAMESPACE__ . '\Http\request_with_' . $driver;
+            try {
+                foreach (['GET', 'POST', 'X-CUSTOM', 'X-Mixed', 'head', 'HeAd'] as $method) {
+                    self::assertSame($method, $send('http://127.0.0.1:' . $server->port, $method, options: ['timeout' => 2])->getBody());
+                }
+            } finally {
+                $server->shutdown();
+            }
+        });
+    }
+
     public static function drivers(): iterable
     {
         yield 'http_client' => ['http_client'];

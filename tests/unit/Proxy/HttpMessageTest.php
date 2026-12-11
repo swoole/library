@@ -36,9 +36,11 @@ class HttpMessageTest extends TestCase
         $this->assertNull(HttpMessage::requestTarget('/a#b'));
     }
 
-    public function testMethodsAreMatchedIgnoringCase(): void
+    public function testMethodsAreCaseSensitive(): void
     {
-        $this->assertTrue(HttpMessage::isMethodAllowed('get'));
+        $this->assertTrue(HttpMessage::isMethodAllowed('GET'));
+        $this->assertFalse(HttpMessage::isMethodAllowed('get'));
+        $this->assertFalse(HttpMessage::isMethodAllowed('HeAd'));
         $this->assertTrue(HttpMessage::isMethodAllowed('OPTIONS'));
         $this->assertFalse(HttpMessage::isMethodAllowed('TRACE'));
         $this->assertFalse(HttpMessage::isMethodAllowed('CONNECT'));
