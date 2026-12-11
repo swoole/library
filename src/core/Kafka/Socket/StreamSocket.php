@@ -249,7 +249,9 @@ class StreamSocket implements SocketInterface
             $protocol = 'ssl';
         }
 
-        return sprintf('%s://%s:%s', $protocol, $this->host, $this->port);
+        $host = str_contains($this->host, ':') && !str_starts_with($this->host, '[') ? "[{$this->host}]" : $this->host;
+
+        return sprintf('%s://%s:%s', $protocol, $host, $this->port);
     }
 
     private function getRemainingTimeout(float $timeout, float $beginTime): float

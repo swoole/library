@@ -131,6 +131,18 @@ class SocketTest extends TestCase
         $socket->recv(5);
     }
 
+    public function testStreamUriBracketsAnIpv6Literal(): void
+    {
+        $socket = new class('::1', 9092, new CommonConfig()) extends StreamSocket {
+            public function uri(): string
+            {
+                return $this->getURI();
+            }
+        };
+
+        $this->assertSame('tcp://[::1]:9092', $socket->uri());
+    }
+
     private function setCoroutineClient(SwooleSocket $socket, ShortWriteClient $client): void
     {
         $property = new \ReflectionProperty(SwooleSocket::class, 'socket');
