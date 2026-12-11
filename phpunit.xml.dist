@@ -28,6 +28,7 @@
       <exclude>tests/unit/Ext/StandardHookTest.php</exclude>
       <exclude>tests/unit/Ext/SocketsHookTest.php</exclude>
       <exclude>tests/unit/Kafka/BrokerTest.php</exclude>
+      <exclude>tests/unit/Kafka/SocketTest.php</exclude>
       <exclude>tests/unit/Kafka/TraceTest.php</exclude>
     </testsuite>
     <!--
