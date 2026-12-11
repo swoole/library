@@ -70,10 +70,12 @@ class ProducerTest extends TestCase
         $client = $this->createMock(ClientInterface::class);
         $client->method('send')->willThrowException($error);
         $client->expects($this->once())->method('close');
-        $broker = $this->getMockBuilder(Broker::class)->setConstructorArgs([new ProducerConfig()])->onlyMethods(['getTopicsMeta', 'getBrokerIdByTopic', 'getClient'])->getMock();
+        $broker = $this->getMockBuilder(Broker::class)->setConstructorArgs([new ProducerConfig()])->onlyMethods(['getTopicsMeta', 'getBrokerIdByTopic', 'getClient', 'invalidateTopics'])->getMock();
         $broker->method('getTopicsMeta')->willReturn([]);
         $broker->method('getBrokerIdByTopic')->willReturn(1);
         $broker->method('getClient')->willReturn($client);
+        // A failed connection must invalidate cached metadata so the next send resolves the leader again.
+        $broker->expects($this->once())->method('invalidateTopics')->with(['topic']);
 
         $producer = $this->producer($broker, (new ProducerConfig())->setAcks(1));
         try {
