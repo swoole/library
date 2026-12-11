@@ -23,6 +23,7 @@ use Swoole\Kafka\Protocol\Type\Int64;
 use Swoole\Kafka\Protocol\Type\Int8;
 use Swoole\Kafka\Protocol\Type\String32;
 use Swoole\Kafka\Util\LZ4;
+use Swoole\Kafka\Util\Snappy;
 
 class RecordBatch extends AbstractStruct
 {
@@ -129,21 +130,17 @@ class RecordBatch extends AbstractStruct
             $data .= Int32::pack(\count($this->records));
             switch ($compression) {
                 case Compression::GZIP:
-                    $data .= gzencode($unCompressionContent);
+                    $compressed = gzencode($unCompressionContent);
                     break;
                 case Compression::SNAPPY:
-                    if (\function_exists('snappy_compress')) {
-                        $data .= snappy_compress($unCompressionContent);
-                    } else {
-                        throw new \RuntimeException('Please install and enable snappy extension first: https://github.com/kjdev/php-ext-snappy');
-                    }
+                    $compressed = Snappy::compress($unCompressionContent);
                     break;
                 case Compression::LZ4:
-                    $data .= LZ4::compress($unCompressionContent);
+                    $compressed = LZ4::compress($unCompressionContent);
                     break;
                 case Compression::ZSTD:
                     if (\function_exists('zstd_compress')) {
-                        $data .= zstd_compress($unCompressionContent);
+                        $compressed = zstd_compress($unCompressionContent);
                     } else {
                         throw new \RuntimeException('Please install and enable zstd extension first: https://github.com/kjdev/php-ext-zstd');
                     }
@@ -151,6 +148,10 @@ class RecordBatch extends AbstractStruct
                 default:
                     throw new UnsupportedCompressionException(sprintf('Unsupport compression %s', $compression));
             }
+            if (!\is_string($compressed)) {
+                throw new \RuntimeException(sprintf('Could not compress record batch with compression %d', $compression));
+            }
+            $data .= $compressed;
         }
 
         $result = '';
@@ -451,11 +452,7 @@ class RecordBatch extends AbstractStruct
                     $data = gzdecode($data);
                     break;
                 case Compression::SNAPPY:
-                    if (\function_exists('snappy_uncompress')) {
-                        $data = snappy_uncompress($data);
-                    } else {
-                        throw new \RuntimeException('Please install and enable snappy extension first: https://github.com/kjdev/php-ext-snappy');
-                    }
+                    $data = Snappy::uncompress($data);
                     break;
                 case Compression::LZ4:
                     if (\function_exists('lz4_uncompress')) {
