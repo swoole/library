@@ -1,5 +1,13 @@
 ## 6.3
 
+### 6.3.2 (2026-12-18)
+
+Built-in PHP library included in [Swoole v6.3.2](https://github.com/swoole/swoole-src/releases/tag/v6.3.2).
+
+Fixed:
+
+- HTTP method names keep their case in `Swoole\Coroutine\Http\request_with_curl()`, the FastCGI proxy and the HTTP proxy, instead of being converted to upper case (c06bb36).
+
 ### 6.3.1 (2026-12-07)
 
 Built-in PHP library included in [Swoole v6.3.1](https://github.com/swoole/swoole-src/releases/tag/v6.3.1).
