@@ -28,13 +28,13 @@ Each Swoole series has a branch of this repository, and a Swoole release embeds 
 
 | Series | Library branch | swoole-src branch                | State                                                       |
 |--------|----------------|----------------------------------|-------------------------------------------------------------|
-| 6.3    | `master`       | `master` (there is no `6.3` yet) | All development. Latest release: `6.3.0`.                   |
+| 6.3    | `master`       | `master` (there is no `6.3` yet) | All development.                                            |
 | 6.2    | `6.2.x`        | `6.2`                            | Critical bug fixes only, backported when asked.             |
 | 6.1    | `6.1.x`        | `6.1`                            | Maintenance: Swoole releases tag the branch as it is.       |
 
-- 6.3.x is maintained on `master`; the `origin/6.3.x` branch, last updated on 2026-09-22, is not used. All new work goes to `master`, and its CHANGELOG entries, of every category, belong to the next 6.3 version. When no next version is planned, assume it is the next patch version after the latest stable release (`6.3.1` after `6.3.0`). Nothing is ported to `6.2.x` or `6.1.x` unless asked. A change meant for `6.2.x` must stay backward-compatible with 6.2.
+- 6.3.x is maintained on `master`; the `origin/6.3.x` branch, last updated on 2026-09-22, is not used. All new work goes to `master`, and its CHANGELOG entries, of every category, belong to the next 6.3 version. When no next version is planned, assume it is the next patch version after the latest stable release (`6.3.N+1` after `6.3.N`). Nothing is ported to `6.2.x` or `6.1.x` unless asked. A change meant for `6.2.x` must stay backward-compatible with 6.2.
 - Releases of all three series are published from a checkout of `master`: `CHANGELOG.md` and the `swoole-library-release` skill live there. `6.2.x` carries older copies of `CLAUDE.md` and of the skills, and `6.1.x` carries none, so edit the ones on `master`.
-- The commit a Swoole release embeds, which the skill tags, can be well behind the tip of its branch. `6.3.0-rc2` points to a commit from 2026-10-12, about 60 commits before `master`, so the unreleased section of `CHANGELOG.md` as it is today can describe code the release does not contain.
+- The commit a Swoole release embeds, which the skill tags, can be well behind the tip of its branch, so the unreleased section of `CHANGELOG.md` as it is today can describe code the release does not contain.
 
 ## Common Commands
 
