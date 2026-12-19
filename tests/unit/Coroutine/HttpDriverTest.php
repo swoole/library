@@ -46,6 +46,34 @@ class HttpDriverTest extends TestCase
         request_with_http_client('http:foo', 'GET');
     }
 
+    public function testHttpClientAcceptsBracketedIpv6Addresses(): void
+    {
+        $probe = @stream_socket_server('tcp://[::1]:0');
+        if ($probe === false) {
+            self::markTestSkipped('IPv6 loopback is unavailable');
+        }
+        fclose($probe);
+
+        self::coRun(static function (): void {
+            $server = new Http\Server('::1', 0);
+            $server->handle('/echo', static function ($request, $response): void {
+                $response->end($request->header['host']);
+            });
+            go(static fn () => $server->start());
+            $authority = '[::1]:' . $server->port;
+            $url       = 'http://' . $authority . '/echo';
+            try {
+                self::assertSame($authority, request_with_http_client($url, 'GET', options: ['timeout' => 2])->getBody());
+                foreach (['Host', 'host', 'HOST'] as $name) {
+                    $response = request_with_http_client($url, 'GET', options: ['timeout' => 2], headers: [$name => 'example.test']);
+                    self::assertSame('example.test', $response->getBody());
+                }
+            } finally {
+                $server->shutdown();
+            }
+        });
+    }
+
     public function testFinalHeadersAndCookieValuesArePreserved(): void
     {
         $response = ClientProxy::fromHeaders('body', [
