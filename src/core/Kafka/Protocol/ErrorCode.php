@@ -423,6 +423,7 @@ class ErrorCode
             self::LEADER_NOT_AVAILABLE,
             self::LISTENER_NOT_FOUND,
             self::NETWORK_EXCEPTION,
+            self::NOT_LEADER_OR_FOLLOWER,
             self::PREFERRED_LEADER_NOT_AVAILABLE,
             self::REPLICA_NOT_AVAILABLE,
             self::UNKNOWN_TOPIC_OR_PARTITION,

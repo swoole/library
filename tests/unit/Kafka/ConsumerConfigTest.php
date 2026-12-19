@@ -17,6 +17,7 @@ use Swoole\Tests\TestCase;
 
 /**
  * @internal
+ * @covers \Swoole\Kafka\Config\CommonConfig
  * @covers \Swoole\Kafka\Consumer\Consumer
  * @covers \Swoole\Kafka\Consumer\ConsumerConfig
  */
@@ -51,5 +52,28 @@ class ConsumerConfigTest extends TestCase
 
         $this->expectException(\InvalidArgumentException::class);
         new Consumer($config);
+    }
+
+    public function testFetchAndFrameBudgetsAreIndependent(): void
+    {
+        $config = new ConsumerConfig();
+        $this->assertSame(1048576, $config->getMaxBytes());
+        $this->assertSame(134217728, $config->getMaxFrameLength());
+
+        $config->setMaxBytes(4096)->setMaxFrameLength(8192);
+        $this->assertSame(4096, $config->getMaxBytes());
+        $this->assertSame(8192, $config->getMaxFrameLength());
+    }
+
+    public function testFetchBudgetMustBePositive(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        (new ConsumerConfig())->setMaxBytes(0);
+    }
+
+    public function testFrameBudgetMustBePositive(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        (new ConsumerConfig())->setMaxFrameLength(0);
     }
 }

@@ -346,6 +346,34 @@ class BrokerTest extends TestCase
         });
     }
 
+    public function testAckRecoversAfterSessionExpiry(): void
+    {
+        $this->inCoroutine(function (): void {
+            $topic = 'library-expire-' . bin2hex(random_bytes(4));
+            $this->produce($topic, 'expire-me');
+
+            $config = $this->consumerConfig($topic);
+            $config->setSessionTimeout(6)->setRebalanceTimeout(6)->setGroupHeartbeat(100)
+                ->setGroupRetry(2)->setGroupRetrySleep(0.1)->setAutoCommit(false)
+            ;
+            $consumer = new Consumer($config, static function (): void {
+            });
+            $member = new \ReflectionProperty(Consumer::class, 'memberId');
+            $member->setAccessible(true);
+            $oldMemberId = $member->getValue($consumer);
+            try {
+                $message = $consumer->consume();
+                $this->assertInstanceOf(ConsumeMessage::class, $message);
+                sleep(9); // The broker expires this member's six-second session.
+                $consumer->ack($message);
+                $this->assertNotSame($oldMemberId, $member->getValue($consumer));
+                $this->assertSame(1, $consumer->getOffsetManager($topic)->getCommitOffset(0));
+            } finally {
+                $consumer->close();
+            }
+        });
+    }
+
     private function assertRoundTrip(string $assignor): void
     {
         $topic = 'library-' . bin2hex(random_bytes(4));

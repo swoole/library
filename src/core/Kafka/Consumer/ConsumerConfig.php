@@ -131,7 +131,7 @@ class ConsumerConfig extends CommonConfig
     /**
      * @var int
      */
-    protected $maxBytes = 128 * 1024 * 1024;
+    protected $maxBytes = 1024 * 1024;
 
     /**
      * @var int
@@ -453,6 +453,9 @@ class ConsumerConfig extends CommonConfig
 
     public function setMaxBytes(int $maxBytes): self
     {
+        if ($maxBytes <= 0 || $maxBytes > 0x7FFFFFFF) {
+            throw new \InvalidArgumentException('maxBytes must be a positive signed 32-bit integer');
+        }
         $this->maxBytes = $maxBytes;
 
         return $this;

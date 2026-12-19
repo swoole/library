@@ -29,6 +29,14 @@ class CommonConfig extends AbstractConfig
     protected $recvTimeout = -1;
 
     /**
+     * Maximum serialized Kafka response frame. This is independent of fetch maxBytes because
+     * KIP-74 allows the first usable batch to exceed the requested fetch budget.
+     *
+     * @var int
+     */
+    protected $maxFrameLength = 134217728;
+
+    /**
      * The client ID string.
      *
      * @var string
@@ -101,6 +109,21 @@ class CommonConfig extends AbstractConfig
     public function setRecvTimeout(float $recvTimeout): self
     {
         $this->recvTimeout = $recvTimeout;
+
+        return $this;
+    }
+
+    public function getMaxFrameLength(): int
+    {
+        return $this->maxFrameLength;
+    }
+
+    public function setMaxFrameLength(int $maxFrameLength): self
+    {
+        if ($maxFrameLength <= 0 || $maxFrameLength > 0x7FFFFFFF) {
+            throw new \InvalidArgumentException('maxFrameLength must be a positive signed 32-bit integer');
+        }
+        $this->maxFrameLength = $maxFrameLength;
 
         return $this;
     }

@@ -24,7 +24,7 @@ class PlainSasl extends AbstractSasl
     public function getAuthBytes(): string
     {
         $config = $this->config->getSasl();
-        if (empty($config['username']) || empty($config['password'])) {
+        if (!isset($config['username'], $config['password']) || $config['username'] === '' || $config['password'] === '') {
             throw new KafkaErrorException('sasl not found auth info');
         }
 
