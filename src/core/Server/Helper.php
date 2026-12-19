@@ -31,6 +31,7 @@ class Helper
         Constant::OPTION_LOG_ROTATION                 => true,
         Constant::OPTION_DISPLAY_ERRORS               => true,
         Constant::OPTION_DNS_SERVER                   => true,
+        Constant::OPTION_DNS_EDNS                     => true,
         Constant::OPTION_SOCKET_DNS_TIMEOUT           => true,
         Constant::OPTION_SOCKET_CONNECT_TIMEOUT       => true,
         Constant::OPTION_SOCKET_WRITE_TIMEOUT         => true,

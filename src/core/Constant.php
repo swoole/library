@@ -89,6 +89,9 @@ class Constant
 
     public const OPTION_DNS_SERVER = 'dns_server';
 
+    /** Override the c-ares EDNS default for new DNS queries (Swoole 6.4+). */
+    public const OPTION_DNS_EDNS = 'dns_edns';
+
     /**
      * Socket DNS timeout in seconds.
      */
