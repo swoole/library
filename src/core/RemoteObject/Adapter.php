@@ -14,11 +14,25 @@ namespace Swoole\RemoteObject;
 /** @internal Adapters are registered locally. Never resolve a class name supplied by the peer. */
 abstract class Adapter
 {
+    /** @var array<string, class-string<LocalProxy>> */
+    private static array $proxies = [];
+
     private static array $targets = [];
 
     private static array $methods = [];
 
     private static array $iterators = [];
+
+    public static function registerProxy(string $class, string $handler): void
+    {
+        self::$proxies[strtolower($class)] = $handler;
+    }
+
+    /** @return class-string<LocalProxy>|null */
+    public static function proxy(string $class): ?string
+    {
+        return self::$proxies[strtolower(ltrim($class, '\\'))] ?? null;
+    }
 
     /** @return class-string<self>|null */
     public static function forObject(mixed $object): ?string

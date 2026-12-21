@@ -76,6 +76,7 @@ return [
         # <core for RemoteObject> #
         'core/RemoteObject/Adapter.php',
         'core/RemoteObject/LocalResult.php',
+        'core/RemoteObject/LocalProxy.php',
         'core/RemoteObject/LocalIterator.php',
         'core/RemoteObject.php',
         'core/RemoteObject/Server.php',
@@ -110,6 +111,7 @@ return [
         'ext/standard.php',
         'core/MongoDB/ValueCodec.php',
         'core/MongoDB/WriteSnapshot.php',
+        'core/MongoDB/SelectionCache.php',
         'core/MongoDB/RemoteCollection.php',
         'core/MongoDB/CursorBatch.php',
         'core/MongoDB/CursorBuffer.php',

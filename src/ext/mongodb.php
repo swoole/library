@@ -39,4 +39,5 @@ class Client
 
 if (extension_loaded('mongodb')) {
     RemoteCollection::init();
+    RemoteObject\Adapter::registerProxy(\MongoDB\Client::class, SelectionCache::class);
 }
