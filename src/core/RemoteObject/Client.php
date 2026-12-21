@@ -26,6 +26,9 @@ class Client
     /** @var array<int, int> */
     private array $releaseQueue = [];
 
+    // Database cursors and transactions must release their locks before the next operation.
+    private bool $deferRelease = true;
+
     private ?int $releaseTimer = null;
 
     /**
@@ -64,6 +67,7 @@ class Client
 
     public function __construct(string $host = '127.0.0.1', int $port = Server::DEFAULT_PORT, array $options = [])
     {
+        $this->deferRelease     = $options['defer_release'] ?? true;
         $this->id               = $this->genUuid();
         $this->client           = new HttpClient($host, $port);
         $this->lock             = new Channel(1);
@@ -132,15 +136,27 @@ class Client
 
     public function execute(string $path, array $array)
     {
-        return $this->withLock(fn () => $this->request($path, $array));
+        return $this->withLock(function () use ($path, $array) {
+            try {
+                return $this->request($path, $array);
+            } finally {
+                // A destructor can run while this coroutine owns the socket.
+                if (!$this->deferRelease && $this->releaseQueue !== [] && !Coroutine::isCanceled()) {
+                    $this->flushReleaseQueue();
+                }
+            }
+        });
     }
 
     public function release(int $objectId): void
     {
         $this->releaseQueue[$objectId] = $objectId;
-        // A destructor may run inside request unserialization. It must not wait for its own lock.
-        if (count($this->releaseQueue) >= self::RELEASE_BATCH_SIZE
-            && $this->lockOwner !== Coroutine::getCid()) {
+        $cid                           = Coroutine::getCid();
+        // A busy connection drains immediate releases before unlocking. Use the timer as a fallback.
+        $ready = $this->deferRelease
+            ? count($this->releaseQueue) >= self::RELEASE_BATCH_SIZE && $this->lockOwner !== $cid
+            : $this->lockOwner === -1;
+        if ($ready && $cid !== -1 && !Coroutine::isCanceled()) {
             $this->flushReleasedObjects();
         }
         if ($this->releaseQueue === [] || $this->releaseTimer !== null) {

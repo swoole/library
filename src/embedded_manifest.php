@@ -80,6 +80,10 @@ return [
         'core/RemoteObject/Client.php',
         'core/RemoteObject/Exception.php',
         'core/RemoteObject/ProxyTrait.php',
+        'core/Database/RemotePDOConnection.php',
+        'core/Database/RemotePDOResult.php',
+        'core/Database/RemotePDO.php',
+        'core/Database/RemotePDOStatement.php',
         # <core for Server> #
         'core/Server/Admin.php',
         'core/Server/Helper.php',

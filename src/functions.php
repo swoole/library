@@ -424,7 +424,7 @@ function swoole_get_default_remote_object_api_key(): string
     return $key;
 }
 
-function swoole_get_default_remote_object_client(): Swoole\RemoteObject\Client
+function swoole_get_default_remote_object_client(array $clientOptions = []): Swoole\RemoteObject\Client
 {
     if (!SwooleLibrary::$remote_object_server_initiated) {
         swoole_init_default_remote_object_server();
@@ -438,5 +438,5 @@ function swoole_get_default_remote_object_client(): Swoole\RemoteObject\Client
     if (is_file(swoole_get_default_remote_object_server_dir() . '/remote-object-server.key')) {
         $options['api_key'] = swoole_get_default_remote_object_api_key();
     }
-    return new Swoole\RemoteObject\Client(SwooleLibrary::$remote_object_server_socket_file, 0, $options);
+    return new Swoole\RemoteObject\Client(SwooleLibrary::$remote_object_server_socket_file, 0, $clientOptions + $options);
 }

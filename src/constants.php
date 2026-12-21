@@ -26,6 +26,7 @@ define('SWOOLE_LIBRARY', true);
     ],
     'allowed_classes' => [
         'MongoDB\Client',
+        Swoole\Database\RemotePDOConnection::class,
     ],
 ]);
 

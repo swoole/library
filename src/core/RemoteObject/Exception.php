@@ -13,6 +13,8 @@ namespace Swoole\RemoteObject;
 
 class Exception extends \RuntimeException
 {
+    private ?array $errorInfo = null;
+
     private ?string $remoteClass = null;
 
     private int|string|null $remoteCode = null;
@@ -36,6 +38,7 @@ class Exception extends \RuntimeException
         $e               = new self('Server Error: ' . ($ex['message'] ?? ''), is_int($code) ? $code : 0);
         $e->remoteClass  = isset($ex['class']) ? (string) $ex['class'] : null;
         $e->remoteCode   = is_int($code) || is_string($code) ? $code : null;
+        $e->errorInfo    = is_array($ex['errorInfo'] ?? null) ? $ex['errorInfo'] : null;
         return $e;
     }
 
@@ -53,5 +56,10 @@ class Exception extends \RuntimeException
     public function getRemoteCode(): int|string|null
     {
         return $this->remoteCode;
+    }
+
+    public function getRemoteErrorInfo(): ?array
+    {
+        return $this->errorInfo;
     }
 }

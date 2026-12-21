@@ -124,11 +124,15 @@ class Server
                 $ctx->end(['code' => -1, 'msg' => 'invalid request']);
             }
         } catch (\Throwable $e) {
-            $ctx->end(['code' => -2, 'exception' => [
+            $exception = [
                 'message' => $e->getMessage(),
                 'code'    => $e->getCode(),
                 'class'   => $e::class,
-            ]]);
+            ];
+            if ($e instanceof \PDOException) {
+                $exception['errorInfo'] = $e->errorInfo;
+            }
+            $ctx->end(['code' => -2, 'exception' => $exception]);
         } finally {
             $this->connections[$fd]['requests']--;
             if ($this->connections[$fd]['closed'] && $this->connections[$fd]['requests'] === 0) {
