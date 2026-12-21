@@ -15,6 +15,7 @@ use Swoole\Atomic\Long;
 use Swoole\Http\Request;
 use Swoole\Http\Response;
 use Swoole\Http\Server as HttpServer;
+use Swoole\MongoDB\CursorBatch;
 use Swoole\RemoteObject;
 
 class Server
@@ -302,7 +303,12 @@ class Server
         $method = $ctx->getParam('method');
         $args   = $this->decodeArguments($ctx);
         $result = $obj->{$method}(...$args);
-        $ctx->end(['code' => 0, 'result' => $this->marshal($ctx, $result)]);
+        $reply  = ['code' => 0, 'result' => $this->marshal($ctx, $result)];
+        if ($result instanceof \MongoDB\Driver\Cursor && CursorBatch::supports($obj, $method, $args)) {
+            // This is an offer. Old clients and clients without BSON support keep the original cursor.
+            $reply['mongodbCursor'] = true;
+        }
+        $ctx->end($reply);
     }
 
     /**
@@ -392,6 +398,10 @@ class Server
         $object_id = $ctx->getParam('object');
         $iterator  = $this->resolveObject($object_id);
         $method    = $ctx->getParam('method');
+        if ($method === 'bsonBatch' && $iterator instanceof \MongoDB\Driver\Cursor) {
+            $ctx->end(['code' => 0] + CursorBatch::read($iterator, $ctx->getParam('start')));
+            return;
+        }
         if (!in_array($method, ['rewind', 'valid', 'current', 'key', 'next'], true)) {
             throw new Exception("invalid iterator method[{$method}]");
         }

@@ -105,6 +105,8 @@ return [
         'ext/curl.php',
         'ext/sockets.php',
         'ext/standard.php',
+        'core/MongoDB/CursorBatch.php',
+        'core/MongoDB/CursorBuffer.php',
         'ext/mongodb.php',
         # <finalizer> #
         'functions.php',
