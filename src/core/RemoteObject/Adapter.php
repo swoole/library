@@ -32,19 +32,31 @@ abstract class Adapter
         return self::$methods[strtolower($method)] ?? null;
     }
 
+    public static function call(Client $client, int $id, string $method, array $args): array
+    {
+        $adapter = self::forMethod($method);
+        $request = ['object' => $id, 'method' => $method];
+        $request += $adapter === null ? ['args' => serialize($args)] : $adapter::encode($method, $args);
+        $reply = $client->execute('/call_method', $request);
+        if ($adapter !== null) {
+            $adapter::decode($client, $reply);
+        }
+        return $reply;
+    }
+
     /** @return class-string<self>|null */
     public static function forIterator(mixed $iterator, string $method): ?string
     {
         return is_object($iterator) ? (self::$iterators[$iterator::class][$method] ?? null) : null;
     }
 
-    abstract public static function encode(array &$request): void;
-
-    abstract public static function decode(Client $client, array &$reply): void;
-
     abstract public static function invoke(object $object, string $method, array $args, Context $context): array;
 
     abstract public static function iterate(object $iterator, Context $context): array;
+
+    abstract protected static function encode(string $method, array $args): array;
+
+    abstract protected static function decode(Client $client, array &$reply): void;
 
     protected static function register(string $target, array $methods, string $iterator, string $operation): void
     {

@@ -11,10 +11,8 @@ declare(strict_types=1);
 
 namespace Swoole\RemoteObject;
 
-/** @internal Returning false delegates the operation to the original remote object. */
-interface LocalIterator
+/** @internal */
+interface LocalIterator extends LocalResult
 {
-    public function call(string $method, array $args, mixed &$result): bool;
-
     public function iterate(string $method, mixed &$result): bool;
 }
