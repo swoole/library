@@ -36,3 +36,7 @@ class Client
         return $this->client;
     }
 }
+
+if (extension_loaded('mongodb')) {
+    RemoteCollection::init();
+}

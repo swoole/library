@@ -11,9 +11,9 @@ declare(strict_types=1);
 
 namespace Swoole;
 
-use Swoole\MongoDB\CursorBuffer;
 use Swoole\RemoteObject\Client;
 use Swoole\RemoteObject\Exception;
+use Swoole\RemoteObject\LocalIterator;
 
 class RemoteObject implements \ArrayAccess, \Stringable, \Iterator, \Countable
 {
@@ -21,7 +21,7 @@ class RemoteObject implements \ArrayAccess, \Stringable, \Iterator, \Countable
 
     private ?Client $client = null;
 
-    private ?CursorBuffer $cursor = null;
+    private ?LocalIterator $iterator = null;
 
     public function __construct(private int $coroutineId, private string $clientId)
     {
@@ -47,6 +47,7 @@ class RemoteObject implements \ArrayAccess, \Stringable, \Iterator, \Countable
     {
         $objectId = $this->objectId;
         // A failed clone must not release the original remote object during destruction.
+        $this->iterator = null;
         $this->objectId = 0;
         $rs             = $this->execute('/clone', ['object' => $objectId]);
         $this->objectId = intval($rs['object']);
@@ -57,29 +58,16 @@ class RemoteObject implements \ArrayAccess, \Stringable, \Iterator, \Countable
      */
     public function __call(string $method, array $args)
     {
-        if ($this->cursor !== null) {
-            $name = strtolower($method);
-            if ($name === 'toarray' && !$args) {
-                return iterator_to_array($this, false);
-            }
-            if ($name === 'settypemap') {
-                if ($this->cursor->started()) {
-                    $this->cursor->setTypeMap(...$args);
-                    return null;
-                }
-                $this->cursor = null;
-            }
-            if ($name === 'isdead' && !$args && $this->cursor->started()) {
-                return !$this->valid();
-            }
+        if ($this->iterator !== null && $this->iterator->call($method, $args, $result)) {
+            return $result;
         }
         $rs = $this->execute('/call_method', [
             'object' => $this->objectId,
             'method' => $method,
             'args'   => serialize($args),
         ]);
-        if (isset($rs['mongodbCursor']) && $rs['result'] instanceof self && CursorBuffer::supported()) {
-            $rs['result']->cursor = new CursorBuffer();
+        if (($rs['iterator'] ?? null) instanceof LocalIterator && $rs['result'] instanceof self) {
+            $rs['result']->iterator = $rs['iterator'];
         }
         return $rs['result'];
     }
@@ -132,6 +120,7 @@ class RemoteObject implements \ArrayAccess, \Stringable, \Iterator, \Countable
 
     public function __unserialize(array $data): void
     {
+        $this->iterator    = null;
         $this->objectId    = $data['objectId'];
         $this->coroutineId = $data['coroutineId'];
         $this->clientId    = $data['clientId'];
@@ -279,14 +268,8 @@ class RemoteObject implements \ArrayAccess, \Stringable, \Iterator, \Countable
 
     private function iterate(string $method): mixed
     {
-        if ($this->cursor !== null) {
-            if ($method === 'rewind' || $this->cursor->started()) {
-                return $this->cursor->iterate($method, $this->client, $this->objectId);
-            }
-            // A manual next() before rewind() has driver-specific semantics.
-            if ($method === 'next') {
-                $this->cursor = null;
-            }
+        if ($this->iterator !== null && $this->iterator->iterate($method, $result)) {
+            return $result;
         }
         $rs = $this->execute('/iterate', [
             'object' => $this->objectId,
