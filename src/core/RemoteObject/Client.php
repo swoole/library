@@ -28,6 +28,9 @@ class Client
 
     private bool $attachReleases = true;
 
+    // Only use the raw format on the connection that advertised support for it.
+    private ?\WeakReference $rawConnection = null;
+
     /** @var array<int, int> */
     private array $releaseQueue = [];
 
@@ -250,8 +253,18 @@ class Client
             $batch            = array_slice($this->releaseQueue, 0, self::RELEASE_BATCH_SIZE);
             $array['release'] = serialize($batch);
         }
-        if (!$this->client->post($path, $array)) {
+        $body  = $array;
+        $field = Context::rawField($array);
+        if ($field !== null && $this->rawConnection !== null && $this->client->connected
+            && $this->rawConnection->get() === $this->client->socket) {
+            $path = Context::RAW_PREFIX . $path;
+            $body = Context::encodeRawRequest($array, $field);
+        }
+        if (!$this->client->post($path, $body)) {
             throw new Exception($this->client->errMsg);
+        }
+        if (($this->client->headers[Context::RAW_HEADER] ?? null) === Context::RAW_PREFIX) {
+            $this->rawConnection = $this->connectionToken();
         }
         // A malformed body is reported below as an exception, without an unserialize warning.
         $result = Context::decode($this->client->body);

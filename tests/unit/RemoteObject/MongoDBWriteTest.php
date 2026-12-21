@@ -101,9 +101,10 @@ final class MongoDBWriteTest extends TestCase
             try {
                 $remoteDate    = $client->create(UTCDateTime::class, 42);
                 $client->calls = 0;
+                $binary        = str_repeat("\0a\xff\n&=+", 1024);
                 $insert        = $col->insertOne(document: [
                     'date'   => new UTCDateTime(-1234), 'remote' => $remoteDate,
-                    'values' => [new Binary("\0a\xff", 128)], 'n' => 0,
+                    'values' => [new Binary($binary, 128)], 'n' => 0,
                 ]);
                 self::assertInstanceOf(RemoteObject::class, $insert);
                 self::assertTrue($insert->isAcknowledged());
@@ -116,7 +117,7 @@ final class MongoDBWriteTest extends TestCase
                 $doc = $col->findOne(filter: ['_id' => $id]);
                 self::assertSame('-1234', (string) $doc->date);
                 self::assertSame('42', (string) $doc->remote);
-                self::assertSame("\0a\xff", $doc->values[0]->getData());
+                self::assertSame($binary, $doc->values[0]->getData());
                 self::assertSame(128, $doc->values[0]->getType());
 
                 $client->calls = 0;

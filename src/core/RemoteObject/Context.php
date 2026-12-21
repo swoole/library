@@ -19,6 +19,14 @@ class Context
 {
     public const RELEASE_BATCH_SIZE = 16;
 
+    public const RAW_HEADER = 'x-swoole-raw';
+
+    public const RAW_PREFIX = '/raw-v1';
+
+    private const RAW_FIELDS = ['args', 'encodedArgs', 'value'];
+
+    private const RAW_THRESHOLD = 2048;
+
     /** @internal Run after the handler has finished using its arguments, even on an error reply. */
     public ?\Closure $release = null;
 
@@ -47,9 +55,33 @@ class Context
         $this->response->end(serialize($data));
     }
 
+    /** @internal Keep small requests in the original form format. */
+    public static function rawField(array $params): ?string
+    {
+        foreach (self::RAW_FIELDS as $field) {
+            $value = $params[$field] ?? null;
+            if (is_string($value) && strlen($value) >= self::RAW_THRESHOLD) {
+                return $field;
+            }
+        }
+        return null;
+    }
+
+    /** @internal Only the last part can contain literal newlines. */
+    public static function encodeRawRequest(array $params, string $field): string
+    {
+        $value = $params[$field];
+        unset($params[$field]);
+        return $field . "\n" . http_build_query($params, '', '&') . "\n" . $value;
+    }
+
     public function getHandler(): string
     {
         $path = $this->request->server['request_uri'];
+        if (str_starts_with($path, self::RAW_PREFIX . '/')) {
+            $path                = substr($path, strlen(self::RAW_PREFIX));
+            $this->request->post = self::decodeRequest($this->request->getContent());
+        }
         return str_replace('/', '_', $path);
     }
 
@@ -93,6 +125,21 @@ class Context
             throw new Exception('client-id is empty');
         }
         return $client_id;
+    }
+
+    private static function decodeRequest(string|false $body): array
+    {
+        $parts = explode("\n", (string) $body, 3);
+        if (count($parts) !== 3 || !in_array($parts[0], self::RAW_FIELDS, true)) {
+            throw new Exception('Malformed raw remote object request');
+        }
+        [$field, $form, $value] = $parts;
+        parse_str($form, $params);
+        if (isset($params[$field])) {
+            throw new Exception('Duplicate raw remote object field');
+        }
+        $params[$field] = $value;
+        return $params;
     }
 
     private static function checkData(mixed $item, int $depth = 0): void

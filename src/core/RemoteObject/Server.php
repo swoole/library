@@ -113,6 +113,7 @@ class Server
         }
         $fd = $request->fd;
         if (!isset($this->connections[$fd])) {
+            $response->header(Context::RAW_HEADER, Context::RAW_PREFIX);
             $this->connections[$fd] = ['objects' => [], 'requests' => 0, 'closed' => false];
         }
         $this->connections[$fd]['requests']++;
