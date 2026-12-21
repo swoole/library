@@ -119,6 +119,10 @@ class Server
         try {
             $method = $ctx->getHandler();
             if (in_array($method, self::HANDLERS, true)) {
+                if (isset($request->post['release'])) {
+                    $ids          = $this->releaseIds($ctx, 'release');
+                    $ctx->release = fn () => $this->releaseObjects($ids);
+                }
                 $this->{$method}($ctx);
             } else {
                 $ctx->end(['code' => -1, 'msg' => 'invalid request']);
@@ -371,18 +375,29 @@ class Server
 
     private function _destroy_batch(Context $ctx): void
     {
-        $objects = $ctx->getDataParam('objects');
+        $this->releaseObjects($this->releaseIds($ctx, 'objects'));
+        $ctx->end(['code' => 0]);
+    }
+
+    private function releaseIds(Context $ctx, string $field): array
+    {
+        $objects = $ctx->getDataParam($field);
         if (!is_array($objects)) {
-            throw new Exception('objects must be an array');
+            throw new Exception("{$field} must be an array");
         }
-        foreach ($objects as $objectId) {
+        if ($field === 'release' && count($objects) > Context::RELEASE_BATCH_SIZE) {
+            throw new Exception('Exceeded the attached release batch size');
+        }
+        foreach ($objects as $key => $objectId) {
             if (!is_int($objectId) || $objectId <= 0) {
                 throw new Exception('object IDs must be positive integers');
             }
+            // Resolve ownership before this request can allocate new object IDs.
+            if (($this->objectConnections[$objectId] ?? null) !== $ctx->request->fd) {
+                unset($objects[$key]);
+            }
         }
-        // Already released IDs are harmless; one throwing destructor must not stop the batch.
-        $this->releaseObjects($objects);
-        $ctx->end(['code' => 0]);
+        return $objects;
     }
 
     private function _to_string(Context $ctx): void

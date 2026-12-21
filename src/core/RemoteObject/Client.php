@@ -19,9 +19,14 @@ use Swoole\Timer;
 
 class Client
 {
-    private const RELEASE_BATCH_SIZE = 16;
+    private const RELEASE_BATCH_SIZE = Context::RELEASE_BATCH_SIZE;
+
+    // Amortize encoding and acknowledgement across several releases.
+    private const MIN_ATTACHED_RELEASES = 8;
 
     private const RELEASE_DELAY_MS = 100;
+
+    private bool $attachReleases = true;
 
     /** @var array<int, int> */
     private array $releaseQueue = [];
@@ -68,6 +73,7 @@ class Client
     public function __construct(string $host = '127.0.0.1', int $port = Server::DEFAULT_PORT, array $options = [])
     {
         $this->deferRelease     = $options['defer_release'] ?? true;
+        $this->attachReleases   = $this->deferRelease;
         $this->id               = $this->genUuid();
         $this->client           = new HttpClient($host, $port);
         $this->lock             = new Channel(1);
@@ -156,6 +162,9 @@ class Client
 
     public function release(int $objectId): void
     {
+        if ($objectId <= 0) {
+            return;
+        }
         $this->releaseQueue[$objectId] = $objectId;
         $cid                           = Coroutine::getCid();
         // A busy connection drains immediate releases before unlocking. Use the timer as a fallback.
@@ -251,6 +260,13 @@ class Client
 
     private function request(string $path, array $array): array
     {
+        // Snapshot under the connection lock. A destructor may enqueue more IDs while post() yields.
+        $batch = [];
+        if (count($this->releaseQueue) >= self::MIN_ATTACHED_RELEASES && $this->attachReleases
+            && $path !== '/destroy_batch' && $path !== '/destroy') {
+            $batch            = array_slice($this->releaseQueue, 0, self::RELEASE_BATCH_SIZE);
+            $array['release'] = serialize($batch);
+        }
         if (!$this->client->post($path, $array)) {
             throw new Exception($this->client->errMsg);
         }
@@ -258,6 +274,17 @@ class Client
         $result = Context::decode($this->client->body);
         if (!is_array($result) || !array_key_exists('code', $result)) {
             throw new Exception('Malformed response from the remote object server');
+        }
+        if ($batch) {
+            if (($result['released'] ?? false) === true) {
+                foreach ($batch as $id) {
+                    unset($this->releaseQueue[$id]);
+                }
+                unset($result['released']);
+            } else {
+                // Older servers ignore the extra field. Leave the timer and batch flush in charge.
+                $this->attachReleases = false;
+            }
         }
         if ($result['code'] != 0) {
             throw Exception::fromResponse($result);
