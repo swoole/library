@@ -125,6 +125,12 @@ class Client
         return $client instanceof static ? $client : null;
     }
 
+    /** @internal A remote object belongs to the socket that created it, even after a reconnect. */
+    public function connectionToken(): ?\WeakReference
+    {
+        return $this->client->connected ? \WeakReference::create($this->client->socket) : null;
+    }
+
     public function getId(): string
     {
         return $this->id;

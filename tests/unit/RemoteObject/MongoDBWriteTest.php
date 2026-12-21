@@ -97,7 +97,7 @@ final class MongoDBWriteTest extends TestCase
                 }
             };
             $name = 'writes_' . bin2hex(random_bytes(6));
-            $col  = $client->create(MongoClient::class, MONGODB_SERVER_URL)->test->{$name};
+            $col  = $client->create(MongoClient::class, MONGODB_SERVER_URL)->selectCollection('test', $name);
             try {
                 $remoteDate    = $client->create(UTCDateTime::class, 42);
                 $client->calls = 0;
