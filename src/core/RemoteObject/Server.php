@@ -227,9 +227,9 @@ class Server
         return $this->unmarshal($ctx->getDataParam($name));
     }
 
-    private function decodeArguments(Context $ctx): array
+    private function decodeArguments(Context $ctx, string $key = 'args'): array
     {
-        $args = $this->decodeValue($ctx, 'args');
+        $args = $this->decodeValue($ctx, $key);
         if (!is_array($args)) {
             throw new Exception('args must be an array');
         }
@@ -296,8 +296,10 @@ class Server
     {
         $obj             = $this->resolveObject($ctx->getParam('object'));
         $method          = $ctx->getParam('method');
-        $args            = $this->decodeArguments($ctx);
         $adapter         = Adapter::forObject($obj);
+        // Only a registered target can consume encoded arguments. Older peers require plain args.
+        $key             = $adapter !== null && isset($ctx->request->post['encodedArgs']) ? 'encodedArgs' : 'args';
+        $args            = $this->decodeArguments($ctx, $key);
         $reply           = $adapter === null ? ['result' => $obj->{$method}(...$args)] : $adapter::invoke($obj, $method, $args, $ctx);
         $reply['result'] = $this->marshal($ctx, $reply['result']);
         $ctx->end(['code' => 0] + $reply);

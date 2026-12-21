@@ -34,18 +34,15 @@ final class RemoteCollection extends Adapter
 
     public static function init(): void
     {
-        self::register(Collection::class, array_keys(self::OPTIONS), Cursor::class, 'bsonBatch');
-    }
-
-    public static function encode(array &$request): void
-    {
-        if (CursorBuffer::supported()) {
-            $request['acceptBson'] = 1;
-        }
+        $methods = [...array_keys(self::OPTIONS), ...WriteSnapshot::METHODS, 'count', 'countDocuments', 'distinct', 'watch'];
+        self::register(Collection::class, $methods, Cursor::class, 'bsonBatch');
     }
 
     public static function invoke(object $object, string $method, array $args, Context $context): array
     {
+        if (isset($context->request->post['encodedArgs'])) {
+            $args = ValueCodec::unpack($args);
+        }
         $accept = isset($context->request->post['acceptBson']);
         $map    = self::prepare($object, $method, $args, $accept);
         $result = $object->{$method}(...$args);
@@ -53,6 +50,9 @@ final class RemoteCollection extends Adapter
             return ['result' => (string) $result, 'mongodbTypeMap' => $map];
         }
         $reply = ['result' => $result];
+        if (isset($context->request->post['acceptWriteSnapshot']) && is_object($result)) {
+            $reply['writeSnapshot'] = WriteSnapshot::capture($result);
+        }
         if ($map !== null && $result instanceof Cursor) {
             $reply['mongodbCursor'] = true;
             if ($accept && $map !== CursorBatch::TYPE_MAP) {
@@ -121,8 +121,34 @@ final class RemoteCollection extends Adapter
         return $map;
     }
 
-    public static function decode(Client $client, array &$reply): void
+    protected static function encode(string $method, array $args): array
     {
+        if (!class_exists(Document::class, false)) {
+            return ['args' => serialize($args)];
+        }
+        $method  = strtolower($method);
+        $request = [];
+        if (isset(self::OPTIONS[$method]) && CursorBuffer::supported()) {
+            $request['acceptBson'] = 1;
+        } elseif (in_array($method, WriteSnapshot::METHODS, true)) {
+            $request['acceptWriteSnapshot'] = 1;
+        }
+        [$args, $types] = ValueCodec::pack($args);
+        if ($types) {
+            // Never expose placeholders as plain arguments to a server without the codec.
+            $request['encodedArgs'] = serialize([$args, $types]);
+        } else {
+            $request['args'] = serialize($args);
+        }
+        return $request;
+    }
+
+    protected static function decode(Client $client, array &$reply): void
+    {
+        if (isset($reply['writeSnapshot']) && $reply['result'] instanceof RemoteObject) {
+            $reply['local'] = new WriteSnapshot($reply['writeSnapshot']);
+            return;
+        }
         if (!isset($reply['mongodbCursor']) && !isset($reply['mongodbTypeMap'])) {
             return;
         }
@@ -132,7 +158,7 @@ final class RemoteCollection extends Adapter
         }
         if (isset($reply['mongodbCursor']) && $reply['result'] instanceof RemoteObject) {
             if (CursorBuffer::supported()) {
-                $reply['iterator'] = new CursorBuffer($client, $reply['result']->getObjectId(), $map);
+                $reply['local'] = new CursorBuffer($client, $reply['result']->getObjectId(), $map);
             }
         } elseif (is_string($reply['result'])) {
             $reply['result'] = Document::fromBSON($reply['result'])->toPHP($map);
