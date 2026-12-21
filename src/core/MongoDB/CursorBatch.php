@@ -12,13 +12,12 @@ declare(strict_types=1);
 namespace Swoole\MongoDB;
 
 use MongoDB\BSON\Document;
-use MongoDB\Collection;
 use MongoDB\Driver\Cursor;
 use MongoDB\Model\BSONArray;
 use MongoDB\Model\BSONDocument;
 use MongoDB\Operation\Find;
 
-/** @internal Read only finite, default-mapped collection cursors on the worker. */
+/** @internal Read finite collection cursors on the worker. */
 final class CursorBatch
 {
     public const TYPE_MAP = ['array' => BSONArray::class, 'document' => BSONDocument::class, 'root' => BSONDocument::class];
@@ -27,24 +26,16 @@ final class CursorBatch
 
     private const MAX_BYTES = 262144;
 
-    public static function supports(object $source, string $method, array $args): bool
+    public static function supports(string $method, array $args, array $options): bool
     {
-        if (!$source instanceof Collection || !class_exists(Document::class, false)
-            || !method_exists($source, 'getCodec') || $source->getCodec() !== null || $source->getTypeMap() !== self::TYPE_MAP) {
-            return false;
-        }
-        $options = $args['options'] ?? $args[1] ?? [];
-        if (isset($options['typeMap']) || isset($options['codec'])) {
-            return false;
-        }
-        return match (strtolower($method)) {
+        return match ($method) {
             'find'      => ($options['cursorType'] ?? Find::NON_TAILABLE) === Find::NON_TAILABLE,
             'aggregate' => self::finitePipeline($args['pipeline'] ?? $args[0] ?? []),
             default     => false,
         };
     }
 
-    public static function read(Cursor $cursor, string $start): array
+    public static function read(Cursor $cursor, string $start, bool $all = false): array
     {
         if ($start === 'rewind') {
             // Keep the first read cheap and leave the cursor on the returned row.
@@ -56,7 +47,7 @@ final class CursorBatch
 
         $rows  = [];
         $bytes = 0;
-        $limit = $start === 'rewind' ? 1 : self::MAX_ROWS;
+        $limit = !$all && $start === 'rewind' ? 1 : self::MAX_ROWS;
         try {
             while (count($rows) < $limit) {
                 if ($start === 'next') {

@@ -229,6 +229,10 @@ class Client
 
     private function request(string $path, array $array): array
     {
+        $adapter = $path === '/call_method' ? Adapter::forMethod($array['method'] ?? '') : null;
+        if ($adapter !== null) {
+            $adapter::encode($array);
+        }
         if (!$this->client->post($path, $array)) {
             throw new Exception($this->client->errMsg);
         }
@@ -239,6 +243,9 @@ class Client
         }
         if ($result['code'] != 0) {
             throw Exception::fromResponse($result);
+        }
+        if ($adapter !== null) {
+            $adapter::decode($this, $result);
         }
         return $result;
     }
