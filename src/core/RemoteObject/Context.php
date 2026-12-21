@@ -17,6 +17,11 @@ use Swoole\RemoteObject;
 
 class Context
 {
+    public const RELEASE_BATCH_SIZE = 16;
+
+    /** @internal Run after the handler has finished using its arguments, even on an error reply. */
+    public ?\Closure $release = null;
+
     public string $clientId;
 
     public int $coroutineId;
@@ -32,6 +37,12 @@ class Context
 
     public function end(array $data): void
     {
+        if ($this->release !== null) {
+            $release       = $this->release;
+            $this->release = null;
+            $release();
+            $data['released'] = true;
+        }
         $this->response->header('Content-Type', 'application/octet-stream');
         $this->response->end(serialize($data));
     }
