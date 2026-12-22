@@ -13,7 +13,6 @@ namespace Swoole\MongoDB;
 
 use Swoole\ConnectionPool;
 use Swoole\Coroutine;
-use Swoole\RemoteObject;
 use Swoole\RemoteObject\Client as Transport;
 
 /**
@@ -24,8 +23,10 @@ final class ClientPool
 {
     private readonly ConnectionPool $pool;
 
-    /** @var array<int, Client> */
+    /** @var array<int, ClientSlot> */
     private array $active = [];
+
+    private bool $closed = false;
 
     public function __construct(int $size, ?string $uri = Client::DEFAULT_URI, array $uriOptions = [], array $driverOptions = [])
     {
@@ -37,80 +38,105 @@ final class ClientPool
     }
 
     /**
-     * Nested calls in the same coroutine share the current loan. Consume cursors and end sessions
-     * and transactions inside the callback. Do not pass remote handles to another coroutine or
-     * keep them after the callback returns.
+     * One coroutine owns one connection until it exits. Never share its remote handles with another coroutine.
+     * The timeout applies only to the first checkout, in seconds. Nonpositive values wait indefinitely.
+     */
+    public function get(float $timeout = -1): Client
+    {
+        $cid = Coroutine::getCid();
+        if ($cid === -1) {
+            throw new \LogicException('MongoDB client pooling requires a coroutine');
+        }
+        if (isset($this->active[$cid])) {
+            return $this->active[$cid]->current();
+        }
+        $slot = $this->pool->get($timeout);
+        if ($slot === false) {
+            if ($this->closed) {
+                throw new \RuntimeException('Pool has been closed');
+            }
+            if (Coroutine::isCanceled()) {
+                throw new \RuntimeException('Canceled while waiting for a MongoDB connection');
+            }
+            throw new \RuntimeException(sprintf('No connection is available from the pool within %g seconds', $timeout));
+        }
+
+        try {
+            $client = $slot->checkout();
+        } catch (\Throwable $e) {
+            $this->pool->put($slot);
+            throw $e;
+        }
+        $this->active[$cid] = $slot;
+        Coroutine::defer(function () use ($cid, $slot): void {
+            unset($this->active[$cid]);
+            if (Coroutine::isCanceled() || $slot->failed) {
+                $this->pool->discard($slot);
+            } else {
+                $this->pool->put($slot);
+            }
+        });
+        return $client;
+    }
+
+    /**
+     * Reuses the same client across nested and sequential calls, including sessions and cursors.
+     * The connection is returned when the coroutine exits, even if the callback throws.
      *
      * @template T
      * @param callable(Client): T $callback
-     * @param float $timeout seconds to wait for a free client, nonpositive for no time limit
      * @return T
      */
     public function withClient(callable $callback, float $timeout = -1): mixed
     {
-        $cid = Coroutine::getCid();
-        if (isset($this->active[$cid])) {
-            return $callback($this->active[$cid]);
+        $client = $this->get($timeout);
+        try {
+            return $callback($client);
+        } catch (\Throwable $e) {
+            $this->active[Coroutine::getCid()]->failed = true;
+            throw $e;
         }
-
-        return $this->pool->withConnection(function (ClientSlot $slot) use ($cid, $callback) {
-            $client             = $slot->get();
-            $this->active[$cid] = $client;
-            $completed          = false;
-            try {
-                $result = $callback($client);
-                if ($result === $client || $result instanceof RemoteObject || $result instanceof \Generator) {
-                    throw new \LogicException('Consume MongoDB handles inside the pool callback');
-                }
-                $completed = true;
-                return $result;
-            } finally {
-                unset($this->active[$cid]);
-                // A failed operation can leave a transaction or a response in an unknown state.
-                if (!$completed || Coroutine::isCanceled()) {
-                    $slot->reset();
-                }
-            }
-        }, $timeout);
     }
 
     public function close(): void
     {
+        $this->closed = true;
         $this->pool->close();
     }
 }
 
-/** @internal Each client owns its transport and selection cache for the lifetime of one socket. */
+/** @internal A socket can only be replaced between coroutine owners. */
 final class ClientSlot
 {
+    public bool $failed = false;
+
     private ?Client $client = null;
 
     private ?Transport $transport = null;
-
-    private ?\WeakReference $socket = null;
 
     public function __construct(private ?string $uri, private array $uriOptions, private array $driverOptions)
     {
     }
 
-    public function get(): Client
+    public function checkout(): Client
     {
-        $socket = $this->socket?->get();
-        if ($this->client !== null && $socket !== null && $socket === $this->transport?->connectionToken()?->get()) {
-            return $this->client;
+        if ($this->client === null || $this->transport?->connectionToken() === null) {
+            $transport = swoole_get_default_remote_object_client();
+            $client    = new Client($this->uri, $this->uriOptions, $this->driverOptions, $transport);
+            $transport->pinConnection();
+            $this->client    = $client;
+            $this->transport = $transport;
+        } else {
+            $this->transport->pinConnection();
         }
-
-        $transport       = swoole_get_default_remote_object_client();
-        $this->client    = new Client($this->uri, $this->uriOptions, $this->driverOptions, $transport);
-        $this->transport = $transport;
-        $this->socket    = $transport->connectionToken();
         return $this->client;
     }
 
-    public function reset(): void
+    public function current(): Client
     {
-        $this->client    = null;
-        $this->transport = null;
-        $this->socket    = null;
+        if ($this->client === null || $this->transport?->connectionToken() === null) {
+            throw new \RuntimeException('The MongoDB connection bound to this coroutine was lost');
+        }
+        return $this->client;
     }
 }

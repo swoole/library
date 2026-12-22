@@ -108,28 +108,105 @@ final class MongoDBClientPoolTest extends TestCase
         });
     }
 
-    public function testExceptionsAndDisconnectedSocketsAreReplacedWithoutRetry(): void
+    public function testSequentialLoansKeepTheirWorkerAndSessionAfterOtherBorrowersExit(): void
+    {
+        self::coRun(static function (): void {
+            $pool    = new ClientPool(2, MONGODB_SERVER_URL);
+            $first   = $pool->get();
+            $session = $pool->withClient(static fn ($client) => $client->startSession());
+            $done    = new Channel(1);
+            Coroutine::create(static function () use ($pool, $first, $done): void {
+                Coroutine::defer(static fn () => $done->push(true));
+                self::assertNotSame($first, $pool->get(1));
+                self::assertFalse(self::transport($first)->ping());
+            });
+            self::assertTrue($done->pop(3));
+            self::assertSame($first, $pool->get());
+            self::assertSame($first, $pool->withClient(static fn ($client) => $client));
+            $rows = $pool->withClient(static fn ($client) => $client->test->items->find(
+                ['_id' => 'unused'], ['session' => $session, 'limit' => 1]
+            )->toArray());
+            self::assertIsArray($rows);
+            $session->endSession();
+            $pool->close();
+        });
+    }
+
+    public function testNextCoroutineCanReuseTheConnectionOnlyAfterExit(): void
+    {
+        self::coRun(static function (): void {
+            $pool   = new ClientPool(1, MONGODB_SERVER_URL);
+            $ready  = new Channel(1);
+            $resume = new Channel(1);
+            Coroutine::create(static function () use ($pool, $ready, $resume): void {
+                $id = $pool->withClient(static fn ($client) => self::transport($client)->getId());
+                $ready->push($id);
+                $resume->pop(3);
+                self::assertSame($id, self::transport($pool->get())->getId());
+            });
+            $id = $ready->pop(2);
+            try {
+                $pool->get(0.01);
+                self::fail('The first coroutine still owns its connection');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('No connection', $e->getMessage());
+            }
+            $resume->push(true);
+            $transport = self::transport($pool->get(2));
+            self::assertSame($id, $transport->getId());
+            self::assertTrue($transport->ping());
+            $pool->close();
+        });
+    }
+
+    public function testLostConnectionFailsUntilTheCoroutineExits(): void
     {
         self::coRun(static function (): void {
             $pool = new ClientPool(1, MONGODB_SERVER_URL);
-            $ids  = [];
-            try {
-                $pool->withClient(static function (Client $c) use (&$ids): void {
-                    $ids[] = self::transport($c)->getId();
-                    throw new \RuntimeException('stop');
-                });
-                self::fail('Expected callback error');
-            } catch (\RuntimeException $e) {
-                self::assertSame('stop', $e->getMessage());
-            }
-            $pool->withClient(static function (Client $c) use (&$ids): void {
-                $transport = self::transport($c);
-                $ids[]     = $transport->getId();
+            $done = new Channel(1);
+            Coroutine::create(static function () use ($pool, $done): void {
+                $transport = self::transport($pool->get());
                 (new \ReflectionProperty(Transport::class, 'client'))->getValue($transport)->close();
+                self::assertFalse($transport->ping());
+                try {
+                    $pool->withClient(static fn () => self::fail('Switched to another worker'));
+                    self::fail('Expected lost connection');
+                } catch (\RuntimeException $e) {
+                    self::assertStringContainsString('lost', $e->getMessage());
+                }
+                $done->push($transport->getId());
             });
-            $ids[] = $pool->withClient(static fn ($c) => self::transport($c)->getId(), 1);
-            self::assertCount(3, array_unique($ids));
-            self::assertCount(3, $ids);
+            $id = $done->pop(3);
+            self::assertIsString($id);
+            self::assertNotSame($id, self::transport($pool->get(1))->getId());
+            $pool->close();
+        });
+    }
+
+    public function testCallbackFailureKeepsBindingUntilExitAndDoesNotReplay(): void
+    {
+        self::coRun(static function (): void {
+            $pool = new ClientPool(1, MONGODB_SERVER_URL);
+            $done = new Channel(1);
+            Coroutine::create(static function () use ($pool, $done): void {
+                $first = $pool->get();
+                $calls = 0;
+                try {
+                    $pool->withClient(static function () use (&$calls): void {
+                        $calls++;
+                        throw new \RuntimeException('stop');
+                    });
+                    self::fail('Expected callback error');
+                } catch (\RuntimeException $e) {
+                    self::assertSame('stop', $e->getMessage());
+                }
+                self::assertSame(1, $calls);
+                self::assertSame($first, $pool->get());
+                $done->push(self::transport($first)->getId());
+            });
+            $id = $done->pop(3);
+            self::assertIsString($id);
+            self::assertNotSame($id, self::transport($pool->get(1))->getId());
             $pool->close();
         });
     }
@@ -137,9 +214,7 @@ final class MongoDBClientPoolTest extends TestCase
     public function testCancelledOwnerDoesNotLeaveTheClientInUse(): void
     {
         self::coRun(static function (): void {
-            $pool = new ClientPool(1, MONGODB_SERVER_URL);
-            // Open the socket before starting the owner so it reaches pop() before cancellation.
-            $pool->withClient(static fn () => true);
+            $pool  = new ClientPool(1, MONGODB_SERVER_URL);
             $ready = new Channel(1);
             $wait  = new Channel(1);
             $cid   = Coroutine::create(static function () use ($pool, $ready, $wait): void {
@@ -150,6 +225,7 @@ final class MongoDBClientPoolTest extends TestCase
             });
             $id = $ready->pop(2);
             self::assertIsString($id);
+            Coroutine::sleep(0.001);
             self::assertTrue(Coroutine::cancel($cid));
             self::assertNotSame($id, $pool->withClient(static fn ($c) => self::transport($c)->getId(), 1));
             $pool->close();
@@ -166,23 +242,6 @@ final class MongoDBClientPoolTest extends TestCase
         } finally {
             swoole_library_set_options($options);
         }
-    }
-
-    public function testRemoteHandlesCannotBeReturnedDirectly(): void
-    {
-        self::coRun(static function (): void {
-            $pool = new ClientPool(1, MONGODB_SERVER_URL);
-            foreach ([static fn ($c) => $c, static fn ($c) => $c->test->items, static function () { yield 1; }] as $callback) {
-                try {
-                    $pool->withClient($callback);
-                    self::fail('Expected an invalid result');
-                } catch (\LogicException $e) {
-                    self::assertStringContainsString('inside', $e->getMessage());
-                }
-            }
-            self::assertTrue($pool->withClient(static fn () => true, 1));
-            $pool->close();
-        });
     }
 
     private static function transport(Client $client): Transport
