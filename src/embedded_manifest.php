@@ -112,6 +112,7 @@ return [
         'core/MongoDB/CursorBatch.php',
         'core/MongoDB/CursorBuffer.php',
         'ext/mongodb.php',
+        'core/MongoDB/ClientPool.php',
         # <finalizer> #
         'functions.php',
         'alias.php',
