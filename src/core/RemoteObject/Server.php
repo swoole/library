@@ -113,6 +113,12 @@ class Server
         }
         $fd = $request->fd;
         if (!isset($this->connections[$fd])) {
+            // HttpClient can reconnect inside post(). Never dispatch a previous socket's object IDs.
+            if (isset($request->header[Context::PIN_HEADER])) {
+                $ctx->end(['code' => -4, 'msg' => 'The pinned remote object connection was lost']);
+                return;
+            }
+            $response->header(Context::PIN_HEADER, '1');
             $response->header(Context::RAW_HEADER, Context::RAW_PREFIX);
             $this->connections[$fd] = ['objects' => [], 'requests' => 0, 'closed' => false];
         }

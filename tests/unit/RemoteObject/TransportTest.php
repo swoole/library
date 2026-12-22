@@ -86,6 +86,24 @@ final class TransportTest extends TestCase
         });
     }
 
+    public function testPinnedRequestCannotStartANewConnection(): void
+    {
+        self::coRun(static function (): void {
+            swoole_get_default_remote_object_client();
+            $http    = new HttpClient('unix://' . swoole_get_default_remote_object_server_dir() . '/remote-object-server.sock', 0);
+            $headers = ['x-api-key' => swoole_get_default_remote_object_api_key()];
+            $http->setHeaders($headers);
+            self::assertTrue($http->post('/ping', []));
+            self::assertSame('1', $http->headers[Context::PIN_HEADER]);
+            $http->setHeaders($headers + [Context::PIN_HEADER => '1']);
+            self::assertTrue($http->post('/ping', []));
+            self::assertSame(0, Context::decode($http->body)['code']);
+            $http->close();
+            self::assertTrue($http->post('/call_method', ['object' => 1, 'method' => 'append', 'args' => serialize([1])]));
+            self::assertSame(-4, Context::decode($http->body)['code']);
+        });
+    }
+
     public function testMalformedBodyRejectedBeforeDispatch(): void
     {
         self::coRun(static function (): void {

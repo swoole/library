@@ -11,7 +11,6 @@ declare(strict_types=1);
 
 use Swoole\Coroutine;
 use Swoole\Coroutine\WaitGroup;
-use Swoole\MongoDB\Client;
 use Swoole\MongoDB\ClientPool;
 
 require dirname(__DIR__) . '/bootstrap.php';
@@ -24,10 +23,9 @@ Co\run(static function (): void {
         $group->add();
         Coroutine::create(static function () use ($pool, $group, $id): void {
             try {
-                $rows = $pool->withClient(static function (Client $client) use ($id): array {
-                    // Consume the cursor on the borrowed connection before returning the documents.
-                    return $client->test->items->find(['owner' => $id], ['limit' => 10])->toArray();
-                }, timeout: 1.0);
+                // The coroutine keeps this connection until it exits, including across yields.
+                $client = $pool->get(timeout: 1.0);
+                $rows   = $client->test->items->find(['owner' => $id], ['limit' => 10])->toArray();
                 printf("Owner %d has %d matching items\n", $id, count($rows));
             } finally {
                 $group->done();

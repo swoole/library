@@ -21,6 +21,8 @@ class Context
 
     public const RAW_HEADER = 'x-swoole-raw';
 
+    public const PIN_HEADER = 'x-swoole-pinned';
+
     public const RAW_PREFIX = '/raw-v1';
 
     private const RAW_FIELDS = ['args', 'encodedArgs', 'value'];
