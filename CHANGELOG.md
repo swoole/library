@@ -142,6 +142,12 @@ Fixed:
 
 ## 6.2
 
+### 6.2.8 (2026-12-25)
+
+Built-in PHP library included in [Swoole v6.2.8](https://github.com/swoole/swoole-src/releases/tag/v6.2.8).
+
+This release is the same as Swoole Library [v6.2.7](https://github.com/swoole/library/releases/tag/v6.2.7).
+
 ### 6.2.7 (2026-11-26)
 
 Built-in PHP library included in [Swoole v6.2.7](https://github.com/swoole/swoole-src/releases/tag/v6.2.7).
