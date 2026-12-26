@@ -507,12 +507,18 @@ final class Handler implements \Stringable
             if (isset($this->headerMap[$lowerCaseName])) {
                 unset($headers[$this->headerMap[$lowerCaseName]]);
             }
-            $entries = array_values(array_filter($entries, static fn (array $entry): bool => $entry[1] !== ''));
-            if ($entries !== []) {
-                [$name, $value] = array_shift($entries);
-                // The coroutine client accepts one scalar per name; expand repeated fields on the wire.
-                foreach ($entries as [$nextName, $nextValue]) {
-                    $value .= "\r\n" . $nextName . ': ' . $nextValue;
+            $variant = (string) $lowerCaseName;
+            foreach ($entries as [$name, $value]) {
+                if ($value === '') {
+                    continue;
+                }
+                // The client accepts one scalar per array key and rejects line breaks in values.
+                // HTTP field names are case-insensitive, so distinct spellings preserve separate fields.
+                if (isset($headers[$name])) {
+                    while (isset($headers[$variant])) {
+                        $variant = self::nextHeaderCase($variant);
+                    }
+                    $name = $variant;
                 }
                 $headers[$name] = $value;
             }
@@ -531,6 +537,20 @@ final class Handler implements \Stringable
             $headers['Cookie'] = $this->cookie;
         }
         return $headers;
+    }
+
+    private static function nextHeaderCase(string $name): string
+    {
+        // Count through the spellings using only ASCII letters as case bits.
+        for ($i = 0, $length = strlen($name); $i < $length; $i++) {
+            $upper = strtoupper($name[$i]);
+            if ($upper !== $name[$i]) {
+                $name[$i] = $upper;
+                return $name;
+            }
+            $name[$i] = strtolower($name[$i]);
+        }
+        throw new CurlException("Too many occurrences of HTTP header '{$name}'");
     }
 
     private function setError(int $code, string $msg = ''): void
