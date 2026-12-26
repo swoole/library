@@ -1,5 +1,24 @@
 ## 6.3
 
+### 6.3.3 (2026-12-25)
+
+Built-in PHP library included in [Swoole v6.3.3](https://github.com/swoole/swoole-src/releases/tag/v6.3.3).
+
+Added:
+
+* The Kafka client reads LZ4 and xerial Snappy compressed record batches.
+
+Changed:
+
+* `Swoole\MongoDB\Client` is faster: it batches cursor reads and decodes BSON on the client side, reuses database and collection handles, and keeps a pool of independent clients for concurrent coroutines.
+* The remote object client sends deferred releases together with ordinary requests, and no longer form-encodes large serialized arguments on connections that support it.
+
+Fixed:
+
+* The Kafka client keeps fetched records and offsets in sync through retries and rebalances, sends produce batches to every partition leader, refreshes failed routes, enforces socket deadlines and recovers lost connections and group assignments. Sticky partition assignment is balanced correctly (PR swoole/library#209 to #215).
+* Coroutine HTTP requests connect to bracketed IPv6 literals such as `http://[::1]:8080/`, and an explicit `Host` header is respected regardless of its case (swoole/swoole-src#6584).
+* Each coroutine keeps using one remote object connection to the MongoDB server until it exits.
+
 ### 6.3.2 (2026-12-18)
 
 Built-in PHP library included in [Swoole v6.3.2](https://github.com/swoole/swoole-src/releases/tag/v6.3.2).
