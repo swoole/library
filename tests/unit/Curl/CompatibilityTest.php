@@ -136,9 +136,17 @@ class CompatibilityTest extends TestCase
                 $handler->setOpt(CURLOPT_HTTPHEADER, $headers);
                 self::assertSame('', $handler->exec(), $handler->error());
                 self::assertNull($error);
-                foreach ($headers as $header) {
-                    self::assertStringContainsString($header . "\r\n", $request);
-                    self::assertStringContainsString($header . "\r\n", $handler->getInfo(CURLINFO_HEADER_OUT));
+                foreach ([$request, $handler->getInfo(CURLINFO_HEADER_OUT)] as $raw) {
+                    $fields = [];
+                    foreach (explode("\r\n", $raw) as $line) {
+                        if (str_contains($line, ': ')) {
+                            [$name, $value]              = explode(': ', $line, 2);
+                            $fields[strtolower($name)][] = $value;
+                        }
+                    }
+                    self::assertSame(['a', 'b', 'c'], $fields['x-foo']);
+                    self::assertSame(['text/plain', 'application/json'], $fields['accept']);
+                    self::assertSame(['a=1', 'b=2'], $fields['cookie']);
                 }
                 self::assertStringNotContainsString('Array', $request);
                 $info = $handler->getInfo();
@@ -157,6 +165,17 @@ class CompatibilityTest extends TestCase
             } finally {
                 $listener->close();
             }
+        });
+    }
+
+    public function testDuplicateHeadersCannotSilentlyOverwriteEarlierFields(): void
+    {
+        self::coRun(function (): void {
+            $handler = new Handler('http://127.0.0.1:1/');
+            $handler->setOpt(CURLOPT_HTTPHEADER, ['X: first', 'x: second', 'X: third']);
+            $this->expectException(Exception::class);
+            $this->expectExceptionMessage('Too many occurrences');
+            $handler->exec();
         });
     }
 

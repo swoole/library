@@ -44,7 +44,8 @@ final class RemoteCollection extends Adapter
             $args = ValueCodec::unpack($args);
         }
         $accept = isset($context->request->post['acceptBson']);
-        $map    = self::prepare($object, $method, $args, $accept);
+        // Older MongoDB libraries cannot tell us whether a collection uses a custom codec.
+        $map    = method_exists($object, 'getCodec') ? self::prepare($object, $method, $args, $accept) : null;
         $result = $object->{$method}(...$args);
         if ($map !== null && $result instanceof Document) {
             return ['result' => (string) $result, 'mongodbTypeMap' => $map];
@@ -84,8 +85,7 @@ final class RemoteCollection extends Adapter
     public static function prepare(Collection $collection, string $method, array &$args, bool $negotiated): ?array
     {
         $method = strtolower($method);
-        if (!isset(self::OPTIONS[$method]) || !class_exists(Document::class, false)
-            || !method_exists($collection, 'getCodec') || $collection->getCodec() !== null) {
+        if (!isset(self::OPTIONS[$method]) || !class_exists(Document::class, false) || $collection->getCodec() !== null) {
             return null;
         }
         $index   = self::OPTIONS[$method];

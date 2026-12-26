@@ -70,8 +70,8 @@ final class SelectionCache implements LocalProxy
         $this->pending = new Channel(1);
         try {
             $selected = $this->collection === null
-                ? $this->root->selectDatabase($this->database)
-                : $this->root->selectCollection($this->database, $this->collection);
+                ? $this->root->__call('selectDatabase', [$this->database])
+                : $this->root->__call('selectCollection', [$this->database, $this->collection]);
             $this->checkConnection();
             return $this->target = $selected;
         } finally {

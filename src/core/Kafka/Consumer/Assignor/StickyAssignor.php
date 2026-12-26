@@ -351,7 +351,10 @@ class StickyAssignor extends AbstractPartitionAssignor
             }
 
             return $ret;
-        })->put(array_keys($currentAssignment));
+        });
+        foreach ($currentAssignment as $consumer => $_) {
+            $sortedCurrentSubscriptions[$consumer] = true;
+        }
 
         $this->balance($currentAssignment, $prevAssignment, $sortedPartitions, $unassignedPartitions, $sortedCurrentSubscriptions,
             $consumer2AllPotentialPartitions, $partition2AllPotentialConsumers, $currentPartitionConsumer, $revocationRequired);
@@ -427,9 +430,9 @@ class StickyAssignor extends AbstractPartitionAssignor
 
         // add the fixed assignments (those that could not change) back
         foreach ($fixedAssignments as $consumer => $entry) {
-            $currentAssignment[$consumer] = $entry;
+            $currentAssignment[$consumer]          = $entry;
+            $sortedCurrentSubscriptions[$consumer] = true;
         }
-        $sortedCurrentSubscriptions->put(array_keys($fixedAssignments));
 
         $fixedAssignments = [];
     }
@@ -532,11 +535,9 @@ class StickyAssignor extends AbstractPartitionAssignor
         foreach ($sortedCurrentSubscriptions as $consumer) {
             if (\in_array($partition, $consumer2AllPotentialPartitions[$consumer])) {
                 unset($sortedCurrentSubscriptions[$consumer]);
-                $currentAssignment[$consumer][]       = $partition;
-                $currentPartitionConsumer[$partition] = $consumer;
-                $sortedCurrentSubscriptions->put([
-                    $consumer,
-                ]);
+                $currentAssignment[$consumer][]        = $partition;
+                $currentPartitionConsumer[$partition]  = $consumer;
+                $sortedCurrentSubscriptions[$consumer] = true;
                 break;
             }
         }
@@ -705,9 +706,7 @@ class StickyAssignor extends AbstractPartitionAssignor
 
         $currentPartitionConsumer[$partition] = $newConsumer;
 
-        $sortedCurrentSubscriptions->put([
-            $newConsumer,
-            $oldConsumer,
-        ]);
+        $sortedCurrentSubscriptions[$newConsumer] = true;
+        $sortedCurrentSubscriptions[$oldConsumer] = true;
     }
 }

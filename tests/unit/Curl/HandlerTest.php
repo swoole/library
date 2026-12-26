@@ -611,17 +611,21 @@ class HandlerTest extends TestCase
                 });
                 $server->start();
             });
-            $ch = curl_init('http://127.0.0.1:' . $server->port);
-            curl_setopt($ch, CURLOPT_HEADER, true);
-            curl_setopt($ch, CURLOPT_HTTPHEADER, ['X-Test-Header: value1', 'X-Test-Header: value2']);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-            $response   = curl_exec($ch);
-            $headerSize = curl_getinfo($ch, CURLINFO_HEADER_SIZE);
-            $headers    = substr($response, 0, $headerSize);
-            $this->assertStringContainsStringIgnoringCase("x-test-header1: value1\r\n", $headers);
-            $this->assertStringContainsStringIgnoringCase("x-test-header1: value2\r\n", $headers);
-            $this->assertStringContainsStringIgnoringCase("x-test-header2: value3\r\n", $headers);
-            $server->shutdown();
+            try {
+                $ch = curl_init('http://127.0.0.1:' . $server->port);
+                curl_setopt($ch, CURLOPT_HEADER, true);
+                curl_setopt($ch, CURLOPT_HTTPHEADER, ['X-Test-Header: value1', 'X-Test-Header: value2']);
+                curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
+                $response   = curl_exec($ch);
+                $headerSize = curl_getinfo($ch, CURLINFO_HEADER_SIZE);
+                $headers    = substr($response, 0, $headerSize);
+                $this->assertStringContainsStringIgnoringCase("x-test-header1: value1\r\n", $headers);
+                $this->assertStringContainsStringIgnoringCase("x-test-header1: value2\r\n", $headers);
+                $this->assertStringContainsStringIgnoringCase("x-test-header2: value3\r\n", $headers);
+            } finally {
+                unset($ch);
+                $server->shutdown();
+            }
         });
     }
 
