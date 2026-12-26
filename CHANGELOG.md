@@ -276,6 +276,12 @@ Removed:
 
 ## 6.1
 
+### 6.1.15 (2026-12-25)
+
+Built-in PHP library included in [Swoole v6.1.15](https://github.com/swoole/swoole-src/releases/tag/v6.1.15).
+
+This release is the same as Swoole Library [v6.1.14](https://github.com/swoole/library/releases/tag/v6.1.14).
+
 ### 6.1.14 (2026-11-26)
 
 Built-in PHP library included in [Swoole v6.1.14](https://github.com/swoole/swoole-src/releases/tag/v6.1.14).
